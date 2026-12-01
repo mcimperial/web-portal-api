@@ -521,6 +521,10 @@ class LoaRequestController extends Controller
             ])))
             : '--';
         $providerValue = ($provider->id ?? 0).'||'.($provider->name ?? 'N/A').'--'.($doctor?->id ?? 0).'||'.($doctorName ?? 'N/A');
+        Log::info('Submitting mobile LOA request to ClientCare.', [
+            'loa_type' => $loaType,
+            'provider' => $providerValue,
+        ]);
 
         $optionalContactDetails = [];
         if ($request->filled('mobile_details.alternate_email')) {
