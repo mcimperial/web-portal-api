@@ -347,6 +347,9 @@ class LoaRequestController extends Controller
                 Log::warning('ClientCare LOA request could not be confirmed.', [
                     'submission_id' => $submission->id,
                     'status' => $status,
+                    'clientcare_message' => $exception instanceof RequestException
+                        ? $exception->response->json('message')
+                        : null,
                 ]);
 
                 return $this->existingSubmissionResponse($submission);
@@ -517,7 +520,7 @@ class LoaRequestController extends Controller
                 $doctor->last,
             ])))
             : '--';
-        $providerValue = $provider->id.'||'.$provider->name.'--'.($doctor?->id ?? 0).'||'.$doctorName;
+        $providerValue = ($provider->id ?? 0).'||'.($provider->name ?? 'N/A').'--'.($doctor?->id ?? 0).'||'.($doctorName ?? 'N/A');
 
         $optionalContactDetails = [];
         if ($request->filled('mobile_details.alternate_email')) {
