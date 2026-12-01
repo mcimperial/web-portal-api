@@ -521,10 +521,11 @@ class LoaRequestController extends Controller
             ])))
             : '--';
         $providerValue = ($provider->id ?? 0).'||'.($provider->name ?? 'N/A').'--'.($doctor?->id ?? 0).'||'.($doctorName ?? 'N/A');
-        Log::info('Submitting mobile LOA request to ClientCare.', [
+        
+        /* Log::info('Submitting mobile LOA request to ClientCare.', [
             'loa_type' => $loaType,
             'provider' => $providerValue,
-        ]);
+        ]); */
 
         $optionalContactDetails = [];
         if ($request->filled('mobile_details.alternate_email')) {
@@ -554,6 +555,9 @@ class LoaRequestController extends Controller
 
         if ($loaType === 'consultation') {
             $payload['complaint'] = [['label' => $complaintTitle]];
+            Log::info('ClientCare consultation LOA payload.', [
+                'payload' => $payload,
+            ]);
 
             return $clientCareApi->submitConsultation($configuration, $payload);
         }
@@ -564,6 +568,9 @@ class LoaRequestController extends Controller
         }
 
         $payload['cceId'] = 'null';
+        Log::info('ClientCare laboratory LOA payload.', [
+            'payload' => $payload,
+        ]);
 
         return $clientCareApi->submitLaboratory(
             $configuration,
