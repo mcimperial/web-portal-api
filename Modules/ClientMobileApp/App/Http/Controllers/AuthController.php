@@ -686,6 +686,12 @@ class AuthController extends Controller
             ]);
         }
 
+        if (\Illuminate\Support\Carbon::parse($member->birth_date)->age < 18) {
+            throw ValidationException::withMessages([
+                'member_id' => ['Members under 18 cannot use the mobile app.'],
+            ]);
+        }
+
         return response()->json([
             'message' => 'Member activated successfully.',
             'member' => $member,
