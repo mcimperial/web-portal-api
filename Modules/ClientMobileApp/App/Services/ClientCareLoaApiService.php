@@ -53,12 +53,12 @@ class ClientCareLoaApiService
 
     private function verifyResponse(Response $response): Response
     {
-        $response->throw();
-
         $message = $response->json('message');
         if (is_string($message) && strcasecmp(trim($message), 'Unauthorized') === 0) {
             throw new ClientCareAuthenticationException('ClientCare rejected the API credentials.');
         }
+
+        $response->throw();
 
         return $response;
     }

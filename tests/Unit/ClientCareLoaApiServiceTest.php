@@ -320,11 +320,11 @@ class ClientCareLoaApiServiceTest extends TestCase
         $this->assertFalse($service->isConfigured($configuration));
     }
 
-    #[DataProvider('loaTypes')]
-    public function test_unauthorized_response_with_http_200_is_not_treated_as_success(string $type): void
+    #[DataProvider('unauthorizedResponses')]
+    public function test_unauthorized_response_is_not_treated_as_success(string $type, int $status): void
     {
         Http::fake([
-            'https://clientcare.example.test/*' => Http::response(['message' => 'Unauthorized'], 200),
+            'https://clientcare.example.test/*' => Http::response(['message' => 'Unauthorized'], $status),
         ]);
         $configuration = new MobileConfiguration([
             'api_header' => 'CORPORATE-API-KEY',
@@ -347,6 +347,16 @@ class ClientCareLoaApiServiceTest extends TestCase
         return [
             'consultation' => ['consultation'],
             'laboratory' => ['laboratory'],
+        ];
+    }
+
+    public static function unauthorizedResponses(): array
+    {
+        return [
+            'consultation http 200' => ['consultation', 200],
+            'laboratory http 200' => ['laboratory', 200],
+            'consultation http 401' => ['consultation', 401],
+            'laboratory http 401' => ['laboratory', 401],
         ];
     }
 }

@@ -178,10 +178,47 @@ class MobileComplaintTest extends TestCase
             ->assertStatus(502);
         $this->withHeader('Idempotency-Key', $key)
             ->postJson('/api/v1/mobile/loa/requests', $this->loaPayload())
-            ->assertConflict();
+            ->assertStatus(502)
+            ->assertJsonPath(
+                'message',
+                'ClientCare submission could not be confirmed. Do not resubmit; contact support.'
+            );
 
         Http::assertSentCount(1);
         $this->assertSame(0, DB::connection('mysql_masterlist')->table('app_portal_requests')->count());
+        $this->assertSame(
+            'unconfirmed',
+            DB::connection('mysql')->table('mobile_loa_request_submissions')
+                ->where('idempotency_key', $key)->value('status')
+        );
+    }
+
+    public function test_rejected_clientcare_submission_is_not_resent_on_replay(): void
+    {
+        $this->createLoaTables();
+        $this->actingAs($this->mobileUser('member@example.test', 'MEM001'), 'mobile');
+        Http::fake(['https://clientcare.example.test/*' => Http::response([
+            'message' => 'Invalid request',
+        ], 422)]);
+
+        $key = '53c98094-0f65-45f2-8082-ef21c2b85408';
+        $this->withHeader('Idempotency-Key', $key)
+            ->postJson('/api/v1/mobile/loa/requests', $this->loaPayload())
+            ->assertStatus(502)
+            ->assertJsonPath(
+                'message',
+                'ClientCare rejected this LOA request. Do not resubmit; contact support.'
+            );
+        $this->withHeader('Idempotency-Key', $key)
+            ->postJson('/api/v1/mobile/loa/requests', $this->loaPayload())
+            ->assertStatus(502);
+
+        Http::assertSentCount(1);
+        $this->assertSame(
+            'failed',
+            DB::connection('mysql')->table('mobile_loa_request_submissions')
+                ->where('idempotency_key', $key)->value('status')
+        );
     }
 
     public function test_system_submission_still_creates_a_portal_request_and_linked_details(): void

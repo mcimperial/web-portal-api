@@ -314,7 +314,7 @@ class LoaRequestController extends Controller
             }
 
             try {
-                $this->submitThirdPartyRequest(
+                $response = $this->submitThirdPartyRequest(
                     $clientCareApi,
                     $configuration,
                     $request,
@@ -328,7 +328,8 @@ class LoaRequestController extends Controller
                 );
             } catch (ClientCareAuthenticationException $exception) {
                 $this->deleteAttachment($attachmentPath);
-                $submission->delete();
+                $submission->status = 'failed';
+                $submission->save();
                 Log::warning('ClientCare rejected the credentials for a mobile LOA request.');
 
                 return response()->json([
@@ -336,18 +337,34 @@ class LoaRequestController extends Controller
                 ], 502);
             } catch (ConnectionException|RequestException $exception) {
                 $this->deleteAttachment($attachmentPath);
+                $status = $exception instanceof RequestException
+                    ? $exception->response->status()
+                    : null;
+                $submission->status = $status !== null && $status >= 400 && $status < 500
+                    ? 'failed'
+                    : 'unconfirmed';
+                $submission->save();
                 Log::warning('ClientCare LOA request could not be confirmed.', [
-                    'status' => $exception instanceof RequestException
-                        ? $exception->response->status()
-                        : null,
+                    'submission_id' => $submission->id,
+                    'status' => $status,
                 ]);
 
-                return response()->json([
-                    'message' => 'ClientCare submission could not be confirmed. Do not resubmit; contact support.',
-                ], 502);
+                return $this->existingSubmissionResponse($submission);
             }
 
             $this->deleteAttachment($attachmentPath);
+            $rejected = $response->json('success') === false
+                || in_array($response->json('status'), ['error', 'failed', 'rejected'], true);
+            if ($rejected) {
+                $submission->status = 'failed';
+                $submission->save();
+                Log::warning('ClientCare rejected a mobile LOA request.', [
+                    'submission_id' => $submission->id,
+                ]);
+
+                return $this->existingSubmissionResponse($submission);
+            }
+
             $submission->status = 'completed';
             $submission->save();
 
@@ -388,6 +405,20 @@ class LoaRequestController extends Controller
 
     private function existingSubmissionResponse(MobileLoaRequestSubmission $submission): JsonResponse
     {
+        if ($submission->status === 'failed') {
+            return response()->json([
+                'message' => 'ClientCare rejected this LOA request. Do not resubmit; contact support.',
+                'portal_request_id' => $submission->portal_request_id,
+            ], 502);
+        }
+
+        if ($submission->status === 'unconfirmed') {
+            return response()->json([
+                'message' => 'ClientCare submission could not be confirmed. Do not resubmit; contact support.',
+                'portal_request_id' => $submission->portal_request_id,
+            ], 502);
+        }
+
         if ($submission->status !== 'completed') {
             return response()->json([
                 'message' => 'This LOA submission is already being processed or was saved. Do not submit it again.',
