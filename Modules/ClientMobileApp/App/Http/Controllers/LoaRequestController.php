@@ -9,6 +9,7 @@ use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -46,27 +47,109 @@ class LoaRequestController extends Controller
             return response()->json(['message' => 'Link a valid member profile before viewing LOA requests.'], 404);
         }
 
-        $requests = PortalRequest::query()
+        $familyRequesterIds = MemberAccess::isPrincipalMember($member)
+            ? []
+            : MemberAccess::familyRequesterIds($member);
+        $familyClaimRequestIds = $this->familyClaimRequestIds($member, $familyRequesterIds);
+        $requesterIds = array_values(array_unique([
+            $member->member_id,
+            ...$familyRequesterIds,
+        ]));
+
+        $portalQuery = PortalRequest::query()
+            ->where(function ($query) use ($member, $familyClaimRequestIds) {
+                $query->where('member_id', $member->member_id)
+                    ->orWhereIn('id', $familyClaimRequestIds);
+            })
+            ->when($request->filled('status'), fn ($q) => $q->where('loa_status', $request->status));
+        $thirdPartyQuery = MobileLoaRequestSubmission::query()
+            ->where(function ($query) use ($member, $familyRequesterIds) {
+                $query->where('member_id', $member->member_id);
+
+                if ($familyRequesterIds !== []) {
+                    $query->orWhere(function ($familyQuery) use ($member, $familyRequesterIds) {
+                        $familyQuery->whereIn('member_id', $familyRequesterIds)
+                            ->where(function ($patientQuery) use ($member) {
+                                $patientQuery
+                                    ->where('details->mobile_details->patient->member_id', $member->member_id)
+                                    ->orWhere('details->mobile_details->patient_member_id', $member->member_id);
+                            });
+                    });
+                }
+            })
+            ->whereNull('portal_request_id')
+            ->where('status', 'completed')
+            ->whereNotNull('details')
+            ->when(
+                $request->filled('status') && $request->input('status') !== 'Sent',
+                fn ($query) => $query->whereRaw('1 = 0')
+            );
+        $perPage = $request->integer('per_page', config('clientmobiledata.per_page', 20));
+        $page = LengthAwarePaginator::resolveCurrentPage();
+        $candidateCount = $page * $perPage;
+        $portalTotal = (clone $portalQuery)->count();
+        $thirdPartyTotal = (clone $thirdPartyQuery)->count();
+
+        $portalRequests = (clone $portalQuery)
             ->select(PortalRequest::PUBLIC_COLUMNS)
-            ->where('member_id', $member->member_id)
-            ->when($request->filled('status'), fn ($q) => $q->where('loa_status', $request->status))
             ->orderByDesc('created_at')
-            ->paginate($request->integer('per_page', config('clientmobiledata.per_page', 20)));
+            ->limit($candidateCount)
+            ->get();
 
         $details = MobileLoaRequestDetail::query()
-            ->where('member_id', $member->member_id)
-            ->whereIn('portal_request_id', $requests->getCollection()->pluck('id'))
+            ->whereIn('member_id', $requesterIds)
+            ->whereIn('portal_request_id', $portalRequests->pluck('id'))
             ->get()
             ->keyBy('portal_request_id');
 
-        $requests->getCollection()->each(function (PortalRequest $loaRequest) use ($details) {
+        $portalRequests->each(function (PortalRequest $loaRequest) use ($details) {
             $loaRequest->setAttribute(
                 'mobile_details',
                 $details->get($loaRequest->id)?->details
             );
         });
 
-        return response()->json($requests);
+        $thirdPartyCandidates = (clone $thirdPartyQuery)
+            ->orderByDesc('created_at')
+            ->limit($candidateCount)
+            ->get()
+            ->map(function (MobileLoaRequestSubmission $submission): array {
+                $details = $submission->details;
+
+                return [
+                    'id' => 'submission-'.$submission->id,
+                    'member_id' => $submission->member_id,
+                    'provider_id' => $details['provider_id'] ?? null,
+                    'provider' => $details['provider'] ?? null,
+                    'loa_type' => $details['loa_type'] ?? null,
+                    'complaint' => $details['complaint'] ?? null,
+                    'loa_status' => 'Sent',
+                    'mobile_details' => $details['mobile_details'] ?? null,
+                    'created_at' => $submission->created_at,
+                    'updated_at' => $submission->updated_at,
+                ];
+            });
+        $thirdPartySubmissions = $thirdPartyCandidates
+            ->reject(fn (array $submission) => $this->hasMirroredPortalRequest(
+                $submission,
+                $portalRequests,
+                $member->member_id
+            ))
+            ->values();
+        $mirroredSubmissionCount = $thirdPartyCandidates->count() - $thirdPartySubmissions->count();
+
+        $allRequests = $portalRequests
+            ->concat($thirdPartySubmissions)
+            ->sortByDesc('created_at')
+            ->values();
+
+        return response()->json(new LengthAwarePaginator(
+            $allRequests->forPage($page, $perPage)->values(),
+            $portalTotal + $thirdPartyTotal - $mirroredSubmissionCount,
+            $perPage,
+            $page,
+            ['path' => $request->url(), 'query' => $request->query()]
+        ));
     }
 
     public function show(Request $request, int $id): JsonResponse
@@ -81,9 +164,21 @@ class LoaRequestController extends Controller
             return response()->json(['message' => 'Link a valid member profile before viewing LOA requests.'], 404);
         }
 
+        $familyRequesterIds = MemberAccess::isPrincipalMember($member)
+            ? []
+            : MemberAccess::familyRequesterIds($member);
+        $familyClaimRequestIds = $this->familyClaimRequestIds($member, $familyRequesterIds);
+        $requesterIds = array_values(array_unique([
+            $member->member_id,
+            ...$familyRequesterIds,
+        ]));
+
         $loaRequest = PortalRequest::query()
             ->select(PortalRequest::PUBLIC_COLUMNS)
-            ->where('member_id', $member->member_id)
+            ->where(function ($query) use ($member, $familyClaimRequestIds) {
+                $query->where('member_id', $member->member_id)
+                    ->orWhereIn('id', $familyClaimRequestIds);
+            })
             ->find($id);
 
         if (! $loaRequest) {
@@ -92,7 +187,7 @@ class LoaRequestController extends Controller
 
         $details = MobileLoaRequestDetail::query()
             ->where('portal_request_id', $loaRequest->id)
-            ->where('member_id', $member->member_id)
+            ->whereIn('member_id', $requesterIds)
             ->first();
         $loaRequest->setAttribute('mobile_details', $details?->details);
 
@@ -121,6 +216,7 @@ class LoaRequestController extends Controller
             'mobile_details.patient_last_name' => ['required', 'string', 'max:255'],
             'mobile_details.patient_first_name' => ['required', 'string', 'max:255'],
             'mobile_details.patient_birth_date' => ['required', 'date_format:Y-m-d'],
+            'mobile_details.dependent_consent' => ['sometimes', 'boolean'],
             'mobile_details.contact_number' => ['sometimes', 'nullable', 'string', 'regex:/^09[0-9]{9}$/'],
             'mobile_details.alternate_email' => ['sometimes', 'nullable', 'email', 'max:255'],
             'mobile_details.notes' => ['sometimes', 'nullable', 'string', 'max:2000'],
@@ -206,6 +302,16 @@ class LoaRequestController extends Controller
             ], 422);
         }
 
+        if (
+            $patient->member_id !== $member->member_id
+            && ! MemberAccess::isMinorMember($patient)
+            && ! ($mobileDetails['dependent_consent'] ?? false)
+        ) {
+            return response()->json([
+                'message' => "Confirm that you have secured the adult dependent's consent before submitting this request.",
+            ], 422);
+        }
+
         $mobileDetails['patient'] = [
             'member_id' => $patient->member_id,
             'first_name' => $mobileDetails['patient_first_name'],
@@ -245,6 +351,7 @@ class LoaRequestController extends Controller
                 'details' => $backend === 'third_party' ? [
                     'loa_type' => $validated['loa_type'],
                     'provider_id' => $provider->id,
+                    'provider' => $provider->name,
                     'doctor_id' => $doctor?->id,
                     'complaint' => $complaintTitle,
                     'mobile_details' => $mobileDetails,
@@ -611,16 +718,67 @@ class LoaRequestController extends Controller
             return $member;
         }
 
-        if (empty($member->empcode)) {
-            return null;
+        return MemberAccess::resolveDependent($member, $patientMemberId);
+    }
+
+    /**
+     * Find LOA requests filed by an employee or spouse for this member.
+     *
+     * @param  array<int, string>  $requesterIds
+     * @return array<int, int>
+     */
+    private function familyClaimRequestIds(Masterlist $member, array $requesterIds): array
+    {
+        if ($requesterIds === []) {
+            return [];
         }
 
-        return Masterlist::query()
-            ->select(Masterlist::PUBLIC_COLUMNS)
-            ->where('member_id', $patientMemberId)
-            ->where('company_code', $member->company_code)
-            ->where('empcode', $member->empcode)
-            ->where('relation', '!=', 'EMPLOYEE')
-            ->first();
+        return MobileLoaRequestDetail::query()
+            ->whereIn('member_id', $requesterIds)
+            ->where(function ($query) use ($member) {
+                $query->where('details->patient->member_id', $member->member_id)
+                    ->orWhere('details->patient_member_id', $member->member_id);
+            })
+            ->pluck('portal_request_id')
+            ->all();
+    }
+
+    /**
+     * Avoid listing the same third-party LOA twice when ClientCare also writes
+     * its portal row for the patient.
+     *
+     * @param  array<string, mixed>  $submission
+     * @param  iterable<PortalRequest>  $portalRequests
+     */
+    private function hasMirroredPortalRequest(
+        array $submission,
+        iterable $portalRequests,
+        string $memberId
+    ): bool {
+        $patientMemberId = data_get($submission, 'mobile_details.patient.member_id')
+            ?? data_get($submission, 'mobile_details.patient_member_id');
+        $submissionCreatedAt = $submission['created_at'] ?? null;
+
+        if ($patientMemberId !== $memberId || ! $submissionCreatedAt) {
+            return false;
+        }
+
+        foreach ($portalRequests as $portalRequest) {
+            if (
+                $portalRequest->member_id !== $memberId
+                || (string) $portalRequest->provider_id !== (string) ($submission['provider_id'] ?? '')
+                || $portalRequest->loa_type !== ($submission['loa_type'] ?? null)
+                || $portalRequest->complaint !== ($submission['complaint'] ?? null)
+                || ! $portalRequest->created_at
+            ) {
+                continue;
+            }
+
+            if (Carbon::parse($portalRequest->created_at)->diffInSeconds(Carbon::parse($submissionCreatedAt)) <= 300) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

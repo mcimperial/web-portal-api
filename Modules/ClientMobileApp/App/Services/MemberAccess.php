@@ -2,7 +2,10 @@
 
 namespace Modules\ClientMobileApp\App\Services;
 
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Modules\ClientMobileApp\App\Models\Masterlist;
 use Modules\ClientMobileApp\App\Models\MobileUser;
 
@@ -51,5 +54,71 @@ class MemberAccess
         }
 
         return $member;
+    }
+
+    public static function isMinorMember(Masterlist $member): bool
+    {
+        return filled($member->birth_date)
+            && Carbon::parse($member->birth_date)->age < 18;
+    }
+
+    public static function canAccessFamilyDependents(Masterlist $member): bool
+    {
+        return in_array(strtoupper(trim((string) $member->relation)), ['EMPLOYEE', 'SPOUSE'], true)
+            && filled($member->company_code)
+            && filled($member->empcode);
+    }
+
+    public static function isPrincipalMember(Masterlist $member): bool
+    {
+        return strtoupper(trim((string) $member->relation)) === 'EMPLOYEE';
+    }
+
+    /** @return Collection<int, Masterlist> */
+    public static function dependents(Masterlist $member): Collection
+    {
+        if (! self::canAccessFamilyDependents($member)) {
+            return new Collection();
+        }
+
+        return self::familyDependentsQuery($member)
+            ->orderBy('birth_date')
+            ->get();
+    }
+
+    public static function resolveDependent(Masterlist $member, string $dependentMemberId): ?Masterlist
+    {
+        if (! self::canAccessFamilyDependents($member)) {
+            return null;
+        }
+
+        return self::familyDependentsQuery($member)
+            ->where('member_id', $dependentMemberId)
+            ->first();
+    }
+
+    /** @return array<int, string> */
+    public static function familyRequesterIds(Masterlist $member): array
+    {
+        if (blank($member->company_code) || blank($member->empcode)) {
+            return [];
+        }
+
+        return Masterlist::query()
+            ->where('company_code', $member->company_code)
+            ->where('empcode', $member->empcode)
+            ->whereIn('relation', ['EMPLOYEE', 'SPOUSE'])
+            ->pluck('member_id')
+            ->all();
+    }
+
+    private static function familyDependentsQuery(Masterlist $member): Builder
+    {
+        return Masterlist::query()
+            ->select(Masterlist::PUBLIC_COLUMNS)
+            ->where('company_code', $member->company_code)
+            ->where('empcode', $member->empcode)
+            ->where('relation', '!=', 'EMPLOYEE')
+            ->where('member_id', '!=', $member->member_id);
     }
 }

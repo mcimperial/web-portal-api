@@ -41,6 +41,16 @@ records without modifying that table. Mobile users may also create shared
 complaints in `mysql.mobile_complaints`; the app searches both sources. These
 entries are visible to all mobile users and should not contain personal details.
 Run the mobile-owned migrations above before deploying this functionality.
+Only members aged 18 or older may activate or use a linked mobile account.
+Employees and adult spouses can access family dependents sharing their company
+and employee code; other adult dependents are limited to their own profile.
+An employee or spouse filing an LOA for an adult dependent must confirm that
+the dependent consented. LOA history remains scoped to the mobile member who
+submitted each request: principals do not see requests submitted through
+dependent accounts. Linked dependents can also see employee- or
+spouse-submitted requests filed specifically for them, but not requests filed
+for their siblings. The patient's identity is included when a request was filed
+for a dependent.
 Both consultation and laboratory requests can also select an optional doctor
 affiliated with the chosen hospital or clinic. Both ClientCare request types
 use `hospital_id||hospital_name--doctor_id||doctor_name` for the provider;
@@ -144,7 +154,10 @@ the same key when retrying an unchanged submission; the API records keys and
 request results in the app-owned `mysql.mobile_loa_request_submissions` table,
 so replaying a request does not submit another LOA. In `third_party` mode the
 response's `request` is null, including on replay. Apply the mobile-owned
-migrations before deploying the updated API.
+migrations before deploying the updated API. Completed third-party submissions
+appear in the request list as `Sent` for their submitting member and for a
+linked dependent named as the patient. They cannot be opened as LOA details
+because ClientCare does not provide a local request ID.
 
 Member-specific data is linked to the mobile account through
 `POST /api/v1/mobile/member/link`, which verifies the member ID and birth date

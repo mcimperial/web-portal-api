@@ -5,7 +5,6 @@ namespace Modules\ClientMobileApp\App\Http\Controllers;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Modules\ClientMobileApp\App\Models\Masterlist;
 use Modules\ClientMobileApp\App\Services\MemberAccess;
 
 /**
@@ -49,21 +48,7 @@ class MemberController extends Controller
             ], 404);
         }
 
-        $dependents = collect();
-
-        if (
-            strtoupper(trim((string) $member->relation)) === 'EMPLOYEE'
-            && ! empty($member->empcode)
-        ) {
-            $dependents = Masterlist::query()
-                ->select(Masterlist::PUBLIC_COLUMNS)
-                ->where('company_code', $member->company_code)
-                ->where('empcode', $member->empcode)
-                ->where('relation', '!=', 'EMPLOYEE')
-                ->where('member_id', '!=', $member->member_id)
-                ->orderBy('birth_date')
-                ->get();
-        }
+        $dependents = MemberAccess::dependents($member);
 
         return response()->json([
             'member_id' => $member->member_id,
