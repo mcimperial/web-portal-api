@@ -51,7 +51,10 @@ class MemberController extends Controller
 
         $dependents = collect();
 
-        if (! empty($member->empcode)) {
+        if (
+            strtoupper(trim((string) $member->relation)) === 'EMPLOYEE'
+            && ! empty($member->empcode)
+        ) {
             $dependents = Masterlist::query()
                 ->select(Masterlist::PUBLIC_COLUMNS)
                 ->where('company_code', $member->company_code)
