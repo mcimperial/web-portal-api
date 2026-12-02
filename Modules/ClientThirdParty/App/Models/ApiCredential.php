@@ -211,6 +211,60 @@ class ApiCredential extends Model
             return null;
         }
 
+        $octets = explode('.', $value);
+
+        if (count($octets) === 4) {
+            $rangeStart = null;
+            $startOctets = [];
+            $endOctets = [];
+
+            foreach ($octets as $index => $octet) {
+                if ($octet === '*') {
+                    $start = 0;
+                    $end = 255;
+                } elseif (preg_match('/^(\d{1,3})-(\d{1,3})$/', $octet, $matches) === 1) {
+                    $start = (int) $matches[1];
+                    $end = (int) $matches[2];
+                } else {
+                    $start = null;
+                    $end = null;
+                }
+
+                if ($start !== null && $end !== null) {
+                    if ($start > $end || ($rangeStart !== null && ($start !== 0 || $end !== 255))) {
+                        return null;
+                    }
+
+                    $rangeStart ??= $index;
+                    $startOctets[] = $start;
+                    $endOctets[] = $end;
+
+                    continue;
+                }
+
+                if ($rangeStart !== null || preg_match('/^\d{1,3}$/', $octet) !== 1 || (int) $octet > 255) {
+                    return null;
+                }
+
+                $startOctets[] = (int) $octet;
+                $endOctets[] = (int) $octet;
+            }
+
+            if ($rangeStart !== null) {
+                for ($index = $rangeStart + 1; $index < 4; $index++) {
+                    $startOctets[$index] = 0;
+                    $endOctets[$index] = 255;
+                }
+
+                $startNumber = self::ipv4ToNumber(implode('.', $startOctets));
+                $endNumber = self::ipv4ToNumber(implode('.', $endOctets));
+
+                return $startNumber !== null && $endNumber !== null
+                    ? [$startNumber, $endNumber]
+                    : null;
+            }
+        }
+
         $parts = explode('-', $value);
 
         if (count($parts) !== 2) {

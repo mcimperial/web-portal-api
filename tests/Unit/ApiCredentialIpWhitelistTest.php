@@ -31,6 +31,21 @@ class ApiCredentialIpWhitelistTest extends TestCase
         $this->assertFalse($credential->allowsIp('8.156.25.0'));
     }
 
+    public function test_wildcard_octets_allow_the_entire_network(): void
+    {
+        $range = '255.255.*.*';
+        $credential = new ApiCredential([
+            'allowed_ips' => [$range],
+        ]);
+
+        $this->assertTrue(ApiCredential::isValidIpRestriction($range));
+        $this->assertTrue($credential->allowsIp('255.255.0.0'));
+        $this->assertTrue($credential->allowsIp('255.255.127.42'));
+        $this->assertTrue($credential->allowsIp('255.255.255.255'));
+        $this->assertFalse($credential->allowsIp('255.254.255.255'));
+        $this->assertFalse(ApiCredential::isValidIpRestriction('255.*.0.*'));
+    }
+
     public function test_full_ipv4_range_is_supported(): void
     {
         $credential = new ApiCredential([
