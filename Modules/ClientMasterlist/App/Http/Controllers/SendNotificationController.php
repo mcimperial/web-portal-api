@@ -28,8 +28,8 @@ use App\Http\Helpers\SmsHelper;
  * - Schedule-based date range filtering for reports
  * 
  * Special Features:
- * - APPROVED BY HMO (WELCOME EMAIL): Automatically sends to enrollees with 'APPROVED' 
- *   status that were updated on the current day
+ * - APPROVED BY HMO (WELCOME EMAIL): Targets approved enrollees by certificate issue date;
+ *   daily schedules also use the health-insurance update time since the previous run
  * - REPORT: ATTACHMENT (SUBMITTED/APPROVED): Generates CSV reports using ExportEnrolleesController
  *   and attaches them to notification emails with date filtering based on cron schedule
  * - Schedule-based date ranges: Uses notification cron schedule to calculate date ranges
@@ -1072,7 +1072,7 @@ class SendNotificationController extends Controller
     }
 
     /**
-     * Get all enrollees with APPROVED status updated today for the given enrollment
+     * Get matching enrollees for a scheduled status notification.
      */
     private function getEnrolleesByStatus($enrollmentId = null, $withDependents, $status = null, $notification = null, $skipDuplicateCheck = false)
     {
@@ -1088,8 +1088,29 @@ class SendNotificationController extends Controller
             ->where('status', 'ACTIVE')
             ->whereNull('deleted_at');
 
-        // For WARNING NOTIFICATION, don't apply date range filter to continuously send
-        if (!$skipDuplicateCheck) {
+        $isWelcomeEmail = $notification && $notification->notification_type === 'APPROVED BY HMO (WELCOME EMAIL)';
+
+        if ($isWelcomeEmail && $notification->schedule) {
+            $now = now();
+            $cron = \Cron\CronExpression::factory($notification->schedule);
+            $previousRun = $cron->getPreviousRunDate($now->copy()->startOfMinute());
+            $scheduleParts = preg_split('/\s+/', trim($notification->schedule));
+            $isDaily = count($scheduleParts) === 5
+                && preg_match('/^\d+(,\d+)*$/', $scheduleParts[0])
+                && preg_match('/^\d+(,\d+)*$/', $scheduleParts[1])
+                && array_slice($scheduleParts, 2) === ['*', '*', '*'];
+
+            $enrollees->whereHas('healthInsurance', function ($subQ) use ($previousRun, $now, $isDaily) {
+                $subQ->whereNotNull('certificate_date_issued')
+                    ->where('certificate_date_issued', '>=', $previousRun->format('Y-m-d'))
+                    ->where('certificate_date_issued', '<=', $now->format('Y-m-d'));
+
+                if ($isDaily) {
+                    $subQ->where('updated_at', '>', $previousRun->format('Y-m-d H:i:s'))
+                        ->where('updated_at', '<=', $now->format('Y-m-d H:i:s'));
+                }
+            });
+        } elseif (!$skipDuplicateCheck) {
             $enrollees = $enrollees->where('updated_at', '>=', $dateRange['from']) // Use calculated date range
                                    ->where('updated_at', '<=', $dateRange['to']);   // Use calculated date range
         }
