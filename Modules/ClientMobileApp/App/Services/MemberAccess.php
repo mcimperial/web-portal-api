@@ -118,7 +118,10 @@ class MemberAccess
             ->select(Masterlist::PUBLIC_COLUMNS)
             ->where('company_code', $member->company_code)
             ->where('empcode', $member->empcode)
-            ->where('relation', '!=', 'EMPLOYEE')
+            ->when(
+                self::isPrincipalMember($member),
+                fn (Builder $query) => $query->where('relation', '!=', 'EMPLOYEE')
+            )
             ->where('member_id', '!=', $member->member_id);
     }
 }

@@ -47,9 +47,7 @@ class LoaRequestController extends Controller
             return response()->json(['message' => 'Link a valid member profile before viewing LOA requests.'], 404);
         }
 
-        $familyRequesterIds = MemberAccess::isPrincipalMember($member)
-            ? []
-            : MemberAccess::familyRequesterIds($member);
+        $familyRequesterIds = MemberAccess::familyRequesterIds($member);
         $familyClaimRequestIds = $this->familyClaimRequestIds($member, $familyRequesterIds);
         $requesterIds = array_values(array_unique([
             $member->member_id,
@@ -164,9 +162,7 @@ class LoaRequestController extends Controller
             return response()->json(['message' => 'Link a valid member profile before viewing LOA requests.'], 404);
         }
 
-        $familyRequesterIds = MemberAccess::isPrincipalMember($member)
-            ? []
-            : MemberAccess::familyRequesterIds($member);
+        $familyRequesterIds = MemberAccess::familyRequesterIds($member);
         $familyClaimRequestIds = $this->familyClaimRequestIds($member, $familyRequesterIds);
         $requesterIds = array_values(array_unique([
             $member->member_id,
@@ -298,7 +294,7 @@ class LoaRequestController extends Controller
         $patient = $this->resolvePatient($member, $mobileDetails['patient_member_id']);
         if (! $patient) {
             return response()->json([
-                'message' => 'Select the linked member or one of their dependents as the patient.',
+                'message' => 'Select the linked member or an eligible family member as the patient.',
             ], 422);
         }
 
@@ -308,7 +304,9 @@ class LoaRequestController extends Controller
             && ! ($mobileDetails['dependent_consent'] ?? false)
         ) {
             return response()->json([
-                'message' => "Confirm that you have secured the adult dependent's consent before submitting this request.",
+                'message' => MemberAccess::isPrincipalMember($patient)
+                    ? "Confirm that you have secured the adult patient's consent before submitting this request."
+                    : "Confirm that you have secured the adult dependent's consent before submitting this request.",
             ], 422);
         }
 
