@@ -82,6 +82,7 @@ class MobileAdminController extends Controller
         return $request->validate([
             'title' => ['nullable', 'string', 'max:255'],
             'is_active' => ['required', 'boolean'],
+            'display_frequency' => ['sometimes', 'required', Rule::in(['once', 'every_open'])],
             'show_decline_button' => ['required', 'boolean'],
             'accept_label' => ['nullable', 'string', 'max:50'],
             'decline_label' => ['nullable', 'string', 'max:50'],

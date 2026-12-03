@@ -14,6 +14,7 @@ use Modules\ClientMobileApp\App\Http\Controllers\LoaRequestController;
 use Modules\ClientMobileApp\App\Http\Controllers\MemberController;
 use Modules\ClientMobileApp\App\Http\Controllers\MobileAdminController;
 use Modules\ClientMobileApp\App\Http\Controllers\PopupController;
+use Modules\ClientMobileApp\App\Http\Controllers\TermsOfUseController;
 
 /*
     |--------------------------------------------------------------------------
@@ -58,19 +59,23 @@ Route::prefix('v1/mobile')->name('api.mobile.')->group(function () {
     Route::post('facebook-signin', [AuthController::class, 'facebookSignIn'])->name('facebook-signin');
     Route::post('apple-signin', [AuthController::class, 'appleSignIn'])->name('apple-signin');
 
-    // Startup popups shown after the splash screen
+    // Public popup content (account-specific availability is protected below)
     Route::get('popups', [PopupController::class, 'index'])->name('popups.index');
     Route::get('legal-documents', [LegalDocumentController::class, 'index'])->name('legal-documents.index');
 });
 
 // Protected routes (authentication required)
 Route::middleware(['auth:mobile', 'mobile.user'])->prefix('v1/mobile')->name('api.mobile.')->group(function () {
+    Route::get('popups/available', [PopupController::class, 'index'])->name('popups.available');
+    Route::post('popups/{popup}/seen', [PopupController::class, 'seen'])->name('popups.seen');
     Route::post('logout', [AuthController::class, 'logout'])->name('logout');
     Route::post('logout-all', [AuthController::class, 'logoutAll'])->name('logout.all');
     Route::put('account', [AuthController::class, 'updateAccount'])->name('account.update');
     Route::put('account/password', [AuthController::class, 'changePassword'])->name('account.password');
     Route::delete('account', [AuthController::class, 'deleteAccount'])->name('account.delete');
     Route::get('me', [AuthController::class, 'me'])->name('me');
+    Route::get('terms-of-use', [TermsOfUseController::class, 'show'])->name('terms-of-use.show');
+    Route::post('terms-of-use/accept', [TermsOfUseController::class, 'accept'])->name('terms-of-use.accept');
     Route::get('callback-requests', [CallbackRequestController::class, 'index'])->name('callback-requests.index');
     Route::post('callback-requests', [CallbackRequestController::class, 'store'])->name('callback-requests.store');
     Route::post('member/link', [MemberController::class, 'link'])->name('member.link');

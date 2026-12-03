@@ -94,6 +94,10 @@ class MobileAdminTest extends TestCase
         $migration->up();
         $titleMigration = require base_path('Modules/ClientMobileApp/Database/migrations/2026_11_25_000000_add_title_to_mobile_popup_messages_table.php');
         $titleMigration->up();
+        $frequencyMigration = require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_03_000000_add_mobile_popup_frequency_and_receipts.php');
+        $frequencyMigration->up();
+        $termsMigration = require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_03_000001_add_terms_of_use_acceptance_to_mobile_users.php');
+        $termsMigration->up();
     }
 
     private function loginAs(string $role = 'admin', bool $active = true): void
@@ -103,6 +107,43 @@ class MobileAdminTest extends TestCase
         $user = new User;
         $user->forceFill(['id' => 1, 'is_active' => $active]);
         $this->actingAs($user, 'sanctum');
+    }
+
+    public function test_first_sign_in_terms_require_explicit_account_scoped_acceptance_and_remember_it(): void
+    {
+        $this->getJson('/api/v1/mobile/terms-of-use')->assertUnauthorized();
+        $this->postJson('/api/v1/mobile/terms-of-use/accept', ['accepted' => true, 'version' => '1.0'])->assertUnauthorized();
+
+        $first = MobileUser::create([
+            'name' => 'First', 'email' => 'first@example.test', 'password' => Hash::make('Password1!'), 'is_active' => true,
+            'terms_version' => 1, 'privacy_version' => 1, 'legal_accepted_at' => now(),
+        ]);
+        $second = MobileUser::create([
+            'name' => 'Second', 'email' => 'second@example.test', 'password' => Hash::make('Password1!'), 'is_active' => true,
+        ]);
+        $this->actingAs($first, 'mobile');
+        $this->getJson('/api/v1/mobile/terms-of-use')->assertOk()
+            ->assertJsonPath('version', '1.0')->assertJsonPath('accepted_at', null);
+        $this->postJson('/api/v1/mobile/terms-of-use/accept', ['accepted' => false, 'version' => '1.0'])
+            ->assertUnprocessable()->assertJsonValidationErrors('accepted');
+        $this->postJson('/api/v1/mobile/terms-of-use/accept', ['accepted' => true, 'version' => 'wrong'])
+            ->assertUnprocessable()->assertJsonValidationErrors('version');
+        $this->assertNull($first->fresh()->terms_of_use_accepted_at);
+
+        $accepted = $this->postJson('/api/v1/mobile/terms-of-use/accept', ['accepted' => true, 'version' => '1.0'])
+            ->assertOk()->json('accepted_at');
+        $this->assertNotNull($accepted);
+        $this->assertSame('1.0', $first->fresh()->terms_of_use_version);
+        $this->travel(1)->hours();
+        $this->postJson('/api/v1/mobile/terms-of-use/accept', ['accepted' => true, 'version' => '1.0'])
+            ->assertOk()->assertJsonPath('accepted_at', $accepted);
+        $this->actingAs($first->fresh(), 'mobile');
+        $this->getJson('/api/v1/mobile/terms-of-use')->assertJsonPath('accepted_at', $accepted);
+
+        $this->actingAs($second, 'mobile');
+        $this->getJson('/api/v1/mobile/terms-of-use')->assertOk()->assertJsonPath('accepted_at', null);
+        $this->assertNull($second->fresh()->terms_of_use_accepted_at);
+        $this->travelBack();
     }
 
     public function test_admin_routes_reject_unauthenticated_non_admin_and_inactive_users(): void
@@ -124,11 +165,17 @@ class MobileAdminTest extends TestCase
         ];
         $created = $this->postJson('/api/v1/mobile-admin/popups', $payload)->assertCreated();
         $id = $created->json('data.id');
+        $created->assertJsonPath('data.display_frequency', 'every_open');
+        $payload['display_frequency'] = 'once';
         $messageId = $created->json('data.messages.0.id');
         $payload['messages'][0]['id'] = $messageId;
         $payload['messages'][0]['html_content'] = '<p>Updated</p>';
         $this->putJson("/api/v1/mobile-admin/popups/{$id}", $payload)
-            ->assertOk()->assertJsonPath('data.messages.0.id', $messageId);
+            ->assertOk()->assertJsonPath('data.messages.0.id', $messageId)
+            ->assertJsonPath('data.display_frequency', 'once');
+        $invalidFrequency = array_replace($payload, ['display_frequency' => 'invalid']);
+        $this->putJson("/api/v1/mobile-admin/popups/{$id}", $invalidFrequency)
+            ->assertUnprocessable()->assertJsonValidationErrors('display_frequency');
         $this->getJson('/api/v1/mobile/popups')->assertJsonPath('popups.0.messages.0.html_content', '<p>Updated</p>');
         $other = MobilePopup::create(['title' => 'Other']);
         $foreign = $other->messages()->create(['html_content' => 'Other']);

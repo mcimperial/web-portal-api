@@ -12,9 +12,14 @@ class MobilePopup extends Model
 
     protected $table = 'mobile_popups';
 
+    protected $attributes = [
+        'display_frequency' => 'every_open',
+    ];
+
     protected $fillable = [
         'title',
         'is_active',
+        'display_frequency',
         'show_decline_button',
         'accept_label',
         'decline_label',

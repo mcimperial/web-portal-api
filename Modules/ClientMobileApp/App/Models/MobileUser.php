@@ -44,6 +44,10 @@ class MobileUser extends Authenticatable
         'social_providers',
     ];
 
+    protected $casts = [
+        'terms_of_use_accepted_at' => 'datetime',
+    ];
+
     protected function casts(): array
     {
         return [
