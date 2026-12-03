@@ -253,7 +253,8 @@ class MobileComplaintTest extends TestCase
         $this->actingAs($this->mobileUser('spouse@example.test', 'SPOUSE01'), 'mobile')
             ->getJson('/api/v1/mobile/member/dependents')
             ->assertOk()
-            ->assertJsonCount(2, 'dependents');
+            ->assertJsonCount(3, 'dependents')
+            ->assertJsonFragment(['member_id' => 'MEM001', 'relation' => 'EMPLOYEE']);
 
         $this->actingAs($this->mobileUser('adult@example.test', 'ADULT01'), 'mobile')
             ->getJson('/api/v1/mobile/member/dependents')
@@ -377,6 +378,121 @@ class MobileComplaintTest extends TestCase
             ->assertJsonPath('data.0.member_id', 'MEM001')
             ->assertJsonPath('data.0.loa_status', 'Sent')
             ->assertJsonPath('data.0.mobile_details.patient_member_id', 'ADULT01');
+    }
+
+    public function test_spouse_can_request_for_principal_with_consent_and_history_is_patient_scoped(): void
+    {
+        $this->createLoaTables();
+        $this->addMasterlistMember('SPOUSE01', 'SPOUSE', '1988-01-01');
+        $this->addMasterlistMember('CHILD01', 'CHILD', '1995-01-01');
+        $this->addMasterlistMember('OTHER01', 'EMPLOYEE', '1990-01-01');
+        DB::connection('mysql_sync')->table('masterlist')
+            ->where('member_id', 'OTHER01')->update(['company_code' => 'OTHER']);
+        DB::connection('mysql')->table('mobile_configuration')->update(['config_value' => 'system']);
+
+        $payload = $this->loaPayload(['member_id' => 'SPOUSE01']);
+        $payload['mobile_details'] = [
+            'patient_member_id' => 'MEM001',
+            'patient_details_source' => 'personal',
+            'patient_last_name' => 'Patient',
+            'patient_first_name' => 'Test',
+            'patient_birth_date' => '1990-01-01',
+        ];
+        $this->actingAs($this->mobileUser('spouse@example.test', 'SPOUSE01'), 'mobile');
+        $this->withHeader('Idempotency-Key', '53c98094-0f65-45f2-8082-ef21c2b85408')
+            ->postJson('/api/v1/mobile/loa/requests', $payload)
+            ->assertUnprocessable()
+            ->assertJsonPath('message', "Confirm that you have secured the adult patient's consent before submitting this request.");
+
+        $payload['mobile_details']['dependent_consent'] = true;
+        $forPrincipal = $this->withHeader('Idempotency-Key', '687de31f-e52b-4dd1-8c43-ebcb80d3e259')
+            ->postJson('/api/v1/mobile/loa/requests', $payload)
+            ->assertCreated()
+            ->assertJsonPath('request.member_id', 'SPOUSE01');
+        $principalRequestId = $forPrincipal->json('request.id');
+
+        $payload['mobile_details']['patient_member_id'] = 'SPOUSE01';
+        $privateRequest = $this->withHeader('Idempotency-Key', '401df042-b7fb-4155-93f6-ddb88df3794a')
+            ->postJson('/api/v1/mobile/loa/requests', $payload)
+            ->assertCreated()
+            ->json('request.id');
+        $this->getJson('/api/v1/mobile/loa/requests')->assertOk()->assertJsonCount(2, 'data');
+
+        $payload['mobile_details']['patient_member_id'] = 'OTHER01';
+        $this->withHeader('Idempotency-Key', 'aef8db20-205f-4f82-a59b-5546ba43c681')
+            ->postJson('/api/v1/mobile/loa/requests', $payload)
+            ->assertUnprocessable();
+
+        $this->actingAs($this->mobileUser('employee@example.test', 'MEM001'), 'mobile');
+        $this->getJson('/api/v1/mobile/loa/requests')
+            ->assertOk()->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $principalRequestId)
+            ->assertJsonPath('data.0.mobile_details.patient.member_id', 'MEM001');
+        $this->getJson('/api/v1/mobile/loa/requests/'.$principalRequestId)
+            ->assertOk()->assertJsonPath('request.mobile_details.patient.member_id', 'MEM001');
+        $this->getJson('/api/v1/mobile/loa/requests/'.$privateRequest)->assertNotFound();
+
+        $employeePayload = $this->loaPayload();
+        $employeePayload['mobile_details']['patient_member_id'] = 'SPOUSE01';
+        $employeePayload['mobile_details']['dependent_consent'] = true;
+        $forSpouse = $this->withHeader('Idempotency-Key', 'ed023a4d-f3e0-4b55-9ac0-7f0542592e91')
+            ->postJson('/api/v1/mobile/loa/requests', $employeePayload)
+            ->assertCreated()->json('request.id');
+
+        $this->actingAs($this->mobileUser('spouse@example.test', 'SPOUSE01'), 'mobile')
+            ->getJson('/api/v1/mobile/loa/requests')
+            ->assertOk()->assertJsonCount(3, 'data')
+            ->assertJsonFragment(['id' => $forSpouse, 'member_id' => 'MEM001']);
+        $this->getJson('/api/v1/mobile/loa/requests/'.$forSpouse)
+            ->assertOk()->assertJsonPath('request.mobile_details.patient.member_id', 'SPOUSE01');
+
+        $this->actingAs($this->mobileUser('child@example.test', 'CHILD01'), 'mobile');
+        $this->getJson('/api/v1/mobile/loa/requests/'.$principalRequestId)->assertNotFound();
+        $payload['member_id'] = 'CHILD01';
+        $payload['mobile_details']['patient_member_id'] = 'MEM001';
+        $this->withHeader('Idempotency-Key', '6da074ac-9cf9-42e5-b1cb-c783e75be8d0')
+            ->postJson('/api/v1/mobile/loa/requests', $payload)->assertUnprocessable();
+    }
+
+    public function test_principal_sees_spouse_third_party_request_for_principal_only(): void
+    {
+        $this->createLoaTables();
+        $this->addMasterlistMember('SPOUSE01', 'SPOUSE', '1988-01-01');
+        Http::fake(['https://clientcare.example.test/*' => Http::response(['message' => 'Request accepted'], 200)]);
+
+        $payload = $this->loaPayload(['member_id' => 'SPOUSE01']);
+        $payload['mobile_details']['patient_member_id'] = 'MEM001';
+        $payload['mobile_details']['dependent_consent'] = true;
+        $this->actingAs($this->mobileUser('spouse@example.test', 'SPOUSE01'), 'mobile')
+            ->withHeader('Idempotency-Key', '53c98094-0f65-45f2-8082-ef21c2b85408')
+            ->postJson('/api/v1/mobile/loa/requests', $payload)->assertCreated();
+        Http::assertSent(fn (ClientRequest $request) => $request->data()['erCardNumber'] === 'MEM001'
+            && $request->data()['patientType'] === 'employee');
+
+        $this->actingAs($this->mobileUser('employee@example.test', 'MEM001'), 'mobile')
+            ->getJson('/api/v1/mobile/loa/requests')
+            ->assertOk()->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.member_id', 'SPOUSE01')
+            ->assertJsonPath('data.0.mobile_details.patient.member_id', 'MEM001');
+    }
+
+    public function test_principal_does_not_see_duplicate_spouse_submission_with_portal_mirror(): void
+    {
+        $this->createLoaTables();
+        $this->addMasterlistMember('SPOUSE01', 'SPOUSE', '1988-01-01');
+        $this->fakeClientCareLoaApi();
+
+        $payload = $this->loaPayload(['member_id' => 'SPOUSE01']);
+        $payload['mobile_details']['dependent_consent'] = true;
+        $this->actingAs($this->mobileUser('spouse@example.test', 'SPOUSE01'), 'mobile')
+            ->withHeader('Idempotency-Key', '53c98094-0f65-45f2-8082-ef21c2b85408')
+            ->postJson('/api/v1/mobile/loa/requests', $payload)->assertCreated();
+        $this->getJson('/api/v1/mobile/loa/requests')
+            ->assertOk()->assertJsonCount(1, 'data');
+
+        $this->actingAs($this->mobileUser('employee@example.test', 'MEM001'), 'mobile')
+            ->getJson('/api/v1/mobile/loa/requests')
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('total', 1);
     }
 
     public function test_employee_loa_history_includes_requests_filed_for_dependents(): void
