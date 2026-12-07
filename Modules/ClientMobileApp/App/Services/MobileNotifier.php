@@ -100,6 +100,9 @@ class MobileNotifier
                 ->when($platform, fn ($query) => $query->where('platform', $platform))
                 ->select(['id', 'token', 'platform', 'app_version'])
                 ->chunkById(500, function ($devices) use ($notification, $deviceFilter, &$totals) {
+                    if (! MobileNotification::whereKey($notification->id)->exists()) {
+                        return false;
+                    }
                     $outcome = $this->push->send(
                         $devices->filter(fn (MobileDeviceToken $device) => ! $deviceFilter || $deviceFilter($device))->map(fn (MobileDeviceToken $device) => $device->only(['id', 'token', 'platform']))->all(),
                         $notification->title,
@@ -161,6 +164,9 @@ class MobileNotifier
         }
 
         $this->defer(function () use ($notification, $devices) {
+            if (! MobileNotification::whereKey($notification->id)->exists()) {
+                return;
+            }
             $outcome = $this->push->send($devices, $notification->title, $notification->body, $this->pushData($notification));
             $notification->update(['push_sent' => $outcome['sent'], 'push_failed' => $outcome['failed']]);
         });

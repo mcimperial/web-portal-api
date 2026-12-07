@@ -34,6 +34,11 @@ class MobileNotification extends Model
         return $this->belongsTo(MobileUser::class, 'mobile_user_id');
     }
 
+    public function scopeAdminHistory(Builder $query): Builder
+    {
+        return $query->where(fn (Builder $q) => $q->whereNull('mobile_user_id')->orWhere('type', 'admin_message'));
+    }
+
     /**
      * Personal notifications plus broadcasts published since the account was created.
      */

@@ -136,6 +136,7 @@ Route::middleware('auth:sanctum')->prefix('v1/mobile-admin')->group(function () 
     Route::get('apis', [MobileAdminController::class, 'apis']);
     Route::get('notifications', [MobileAdminController::class, 'notifications']);
     Route::post('notifications', [MobileAdminController::class, 'sendNotification']);
+    Route::delete('notifications/{id}', [MobileAdminController::class, 'deleteNotification'])->whereNumber('id');
     Route::get('app-versions', [MobileAdminController::class, 'appVersions']);
     Route::put('app-versions/{platform}', [MobileAdminController::class, 'updateAppVersion'])->whereIn('platform', ['android', 'ios']);
 });
