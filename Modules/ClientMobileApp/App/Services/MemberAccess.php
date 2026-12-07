@@ -11,7 +11,7 @@ use Modules\ClientMobileApp\App\Models\MobileUser;
 
 class MemberAccess
 {
-    public const ACTIVATION_COMPANY_CODE = 'LLIBI';
+    public const ACTIVATION_COMPANY_CODE = ['LLIBI'];
 
     public static function resolve(Request $request, ?string $requestedMemberId = null): ?Masterlist
     {
@@ -62,10 +62,22 @@ class MemberAccess
 
     public static function canActivateCompany(?string $companyCode): bool
     {
-        $allowedCompanyCode = strtoupper(trim((string) self::ACTIVATION_COMPANY_CODE));
+        $allowedCompanyCodes = self::activationCompanyCodes();
 
-        return $allowedCompanyCode === ''
-            || strtoupper(trim((string) $companyCode)) === $allowedCompanyCode;
+        return $allowedCompanyCodes === []
+            || in_array(strtoupper(trim((string) $companyCode)), $allowedCompanyCodes, true);
+    }
+
+    /** @return array<int, string> */
+    public static function activationCompanyCodes(): array
+    {
+        $allowedCompanyCodes = is_array(self::ACTIVATION_COMPANY_CODE)
+            ? self::ACTIVATION_COMPANY_CODE
+            : [self::ACTIVATION_COMPANY_CODE];
+        return array_values(array_unique(array_filter(array_map(
+            static fn ($code): string => strtoupper(trim((string) $code)),
+            $allowedCompanyCodes
+        ), static fn (string $code): bool => $code !== '')));
     }
 
     public static function isMinorMember(Masterlist $member): bool

@@ -688,8 +688,10 @@ class AuthController extends Controller
         }
 
         if (! MemberAccess::canActivateCompany($member->company_code)) {
+            $allowedCompanies = implode(', ', MemberAccess::activationCompanyCodes());
+
             throw ValidationException::withMessages([
-                'member_id' => ['Only LLIBI Employees and Dependents can activate an account at this time.'],
+                'member_id' => ["Only employees and dependents from {$allowedCompanies} can activate an account at this time."],
             ]);
         }
 
