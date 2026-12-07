@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Log;
 use Modules\ClientMasterlist\App\Services\EmailSender;
 use Modules\ClientMasterlist\App\Models\Attachment;
 use Modules\ClientMasterlist\App\Http\Controllers\ExportEnrolleesController;
+use Modules\ClientMasterlist\App\Support\Exports\CsvAttachmentMerger;
 use Illuminate\Support\Facades\DB;
 
 use Modules\ClientMasterlist\App\Models\Enrollee;
@@ -1575,6 +1576,9 @@ class SendNotificationController extends Controller
      */
     private function generateCsvAttachment($statusResult)
     {
+        $transactionStarted = false;
+        $tempPath = null;
+        $tempCsvPath = null;
         try {
             if (!empty($statusResult['awaiting_deletion_approval_or_temp_end_date'])) {
                 return $this->generateAwaitingDeletionApprovalCsvAttachment($statusResult);
@@ -1584,6 +1588,8 @@ class SendNotificationController extends Controller
                 return $this->generateEmployeeEndDateImportCsvAttachment($statusResult);
             }
 
+            DB::beginTransaction();
+            $transactionStarted = true;
             // Create a request object with the parameters
             $request = new Request([
                 'maxicare_customized_column' => $statusResult['maxicare_customized_column'] ?? false,
@@ -1621,10 +1627,15 @@ class SendNotificationController extends Controller
             // Generate a temporary file
             $filename = 'ENROLLEES_' . ($statusResult['enrollment_status'] ?? 'ALL') . '_' . date('Ymd_His') . '.csv';
             $tempPath = tempnam(sys_get_temp_dir(), 'csv_attachment_');
+            if ($tempPath === false) {
+                throw new \RuntimeException('Unable to create temporary CSV attachment.');
+            }
             $tempCsvPath = $tempPath . '.csv';
 
             // Write CSV content to temporary file
-            file_put_contents($tempCsvPath, $csvContent);
+            if (file_put_contents($tempCsvPath, $csvContent) !== strlen($csvContent)) {
+                throw new \RuntimeException('Unable to write CSV attachment.');
+            }
 
             $attachment = [
                 'path' => $tempCsvPath,
@@ -1638,8 +1649,18 @@ class SendNotificationController extends Controller
                 $attachment = $this->appendStuckSubmittedRowsToCsvAttachment($attachment, $statusResult);
             }
 
+            DB::commit();
+            $transactionStarted = false;
             return $attachment;
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            if ($transactionStarted) {
+                DB::rollBack();
+            }
+            foreach ([$tempCsvPath, $tempPath] as $path) {
+                if ($path && file_exists($path) && !unlink($path)) {
+                    Log::warning('Failed to clean up CSV attachment temporary file', ['path' => $path]);
+                }
+            }
             Log::error("Failed to generate CSV attachment: " . $e->getMessage(), [
                 'exception' => $e->getTraceAsString()
             ]);
@@ -1655,7 +1676,7 @@ class SendNotificationController extends Controller
     {
         try {
             if (empty($csvAttachment['path']) || !file_exists($csvAttachment['path'])) {
-                return $csvAttachment;
+                throw new \RuntimeException('Current CSV attachment does not exist.');
             }
 
             $dateFrom = $statusResult['date_from'] ?? null;
@@ -1680,22 +1701,22 @@ class SendNotificationController extends Controller
 
             $exportController = new ExportEnrolleesController();
             $stuckResponse = $exportController->exportAndUpdateEnrollees($request);
-            $stuckCsvContent = $stuckResponse->getContent();
-            $stuckDataLines = $this->extractCsvDataLines($stuckCsvContent);
+            $currentCsvContent = file_get_contents($csvAttachment['path']);
+            if ($currentCsvContent === false) {
+                throw new \RuntimeException('Unable to read current CSV attachment.');
+            }
+            $merged = CsvAttachmentMerger::merge($currentCsvContent, $stuckResponse->getContent());
 
-            if (empty($stuckDataLines)) {
+            if ($merged['additional_rows'] === 0) {
                 return $csvAttachment;
             }
 
-            $appendContent = '';
-            foreach ($stuckDataLines as $line) {
-                $appendContent .= rtrim($line, "\r\n") . "\r\n";
+            if (file_put_contents($csvAttachment['path'], $merged['csv']) !== strlen($merged['csv'])) {
+                throw new \RuntimeException('Unable to write merged CSV attachment.');
             }
 
-            file_put_contents($csvAttachment['path'], $appendContent, FILE_APPEND);
-
-            $existingRows = (int) ($csvAttachment['data_rows'] ?? 0);
-            $stuckRows = count($stuckDataLines);
+            $existingRows = $merged['current_rows'];
+            $stuckRows = $merged['additional_rows'];
             $csvAttachment['data_rows'] = $existingRows + $stuckRows;
             $csvAttachment['has_data'] = $csvAttachment['data_rows'] > 0;
 
@@ -1710,32 +1731,10 @@ class SendNotificationController extends Controller
             Log::warning('Failed appending stuck submitted rows to CSV attachment', [
                 'error' => $e->getMessage(),
             ]);
+            throw $e;
         }
 
         return $csvAttachment;
-    }
-
-    /**
-     * Return CSV data lines without BOM/header/empty lines.
-     */
-    private function extractCsvDataLines(string $csvContent): array
-    {
-        $normalized = str_replace(["\r\n", "\r"], "\n", $csvContent);
-        $lines = array_values(array_filter(explode("\n", $normalized), function ($line) {
-            return trim($line) !== '';
-        }));
-
-        if (empty($lines)) {
-            return [];
-        }
-
-        if (str_starts_with($lines[0], "\xEF\xBB\xBF")) {
-            $lines[0] = substr($lines[0], 3);
-        }
-
-        array_shift($lines);
-
-        return $lines;
     }
 
     /**
