@@ -73,7 +73,7 @@ class MobileComplaintTest extends TestCase
             ->assertJsonPath('data.0.source', 'custom');
     }
 
-    public function test_only_llibi_members_can_activate_or_link_an_account(): void
+    public function test_only_allowed_company_members_can_activate_or_link_an_account(): void
     {
         $this->createLoaTables();
         $payload = [
@@ -83,7 +83,11 @@ class MobileComplaintTest extends TestCase
 
         $this->postJson('/api/v1/mobile/activate', $payload)
             ->assertUnprocessable()
-            ->assertJsonValidationErrors('member_id');
+            ->assertJsonValidationErrors('member_id')
+            ->assertJsonPath(
+                'errors.member_id.0',
+                'Only employees and dependents from LLIBI, ADMUM can activate an account at this time.'
+            );
 
         $user = $this->mobileUser('member@example.test');
         $this->actingAs($user, 'mobile')
@@ -99,6 +103,14 @@ class MobileComplaintTest extends TestCase
         $this->postJson('/api/v1/mobile/activate', $payload)
             ->assertOk()
             ->assertJsonPath('member.company_code', 'llibi');
+
+        DB::connection('mysql_sync')->table('masterlist')
+            ->where('member_id', 'MEM001')
+            ->update(['company_code' => 'ADMUM']);
+
+        $this->postJson('/api/v1/mobile/activate', $payload)
+            ->assertOk()
+            ->assertJsonPath('member.company_code', 'ADMUM');
     }
 
     public function test_custom_and_catalog_complaints_are_resolved_by_source_for_loa_submission(): void
