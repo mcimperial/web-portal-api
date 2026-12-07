@@ -98,6 +98,11 @@ Every update increments the document version. The mobile app reads active
 documents from `GET /api/v1/mobile/legal-documents` and records the accepted
 terms and privacy versions when a traditional account is created.
 
+Administrators can delete an entry shown in notification history with
+`DELETE /api/v1/mobile-admin/notifications/{id}`. This removes it from all
+recipients' inboxes and unread counts on their next refresh. Already sent or
+in-flight device push alerts cannot be recalled.
+
 Password recovery uses a random one-time token. Its SHA-256 hash is stored with
 the verified OTP on the app-owned `mysql` connection, so reset sessions do not
 depend on a specific API worker's encryption key. Apply

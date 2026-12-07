@@ -350,6 +350,35 @@ class MobileAdminTest extends TestCase
         ])->assertCreated()->assertJsonPath('data.mobile_user_id', null);
     }
 
+    public function test_admin_can_delete_history_notifications_from_all_recipients_inboxes(): void
+    {
+        $recipient = MobileUser::create(['name' => 'Recipient', 'email' => 'recipient@example.test', 'password' => 'hash', 'is_active' => true]);
+        $other = MobileUser::create(['name' => 'Other', 'email' => 'other@example.test', 'password' => 'hash', 'is_active' => true]);
+        $broadcast = MobileNotification::create(['type' => 'general', 'title' => 'Broadcast', 'body' => 'Everyone']);
+        $personal = MobileNotification::create(['mobile_user_id' => $recipient->id, 'type' => 'admin_message', 'title' => 'Personal', 'body' => 'Private']);
+        $system = MobileNotification::create(['mobile_user_id' => $recipient->id, 'type' => 'account', 'title' => 'Account', 'body' => 'Account update']);
+
+        $this->deleteJson("/api/v1/mobile-admin/notifications/{$broadcast->id}")->assertUnauthorized();
+        $this->loginAs('admin-se');
+        $this->deleteJson("/api/v1/mobile-admin/notifications/{$broadcast->id}")->assertForbidden();
+        DB::table('user_role')->delete();
+        $this->loginAs();
+        $admin = auth('sanctum')->user();
+        $this->deleteJson("/api/v1/mobile-admin/notifications/{$system->id}")->assertNotFound();
+
+        $this->actingAs($recipient, 'mobile')->postJson("/api/v1/mobile/notifications/{$personal->id}/read")->assertOk();
+        $this->actingAs($admin, 'sanctum')->deleteJson("/api/v1/mobile-admin/notifications/{$broadcast->id}")->assertOk();
+        $this->deleteJson("/api/v1/mobile-admin/notifications/{$personal->id}")->assertOk();
+        $this->deleteJson("/api/v1/mobile-admin/notifications/{$personal->id}")->assertNotFound();
+        $this->getJson('/api/v1/mobile-admin/notifications')->assertOk()->assertJsonCount(0, 'data');
+        $this->assertSame(0, DB::connection('mysql')->table('mobile_notification_reads')->where('mobile_notification_id', $personal->id)->count());
+
+        $this->actingAs($recipient, 'mobile')->getJson('/api/v1/mobile/notifications')
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.title', 'Account')->assertJsonPath('unread_count', 1);
+        $this->actingAs($other, 'mobile')->getJson('/api/v1/mobile/notifications')
+            ->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('unread_count', 0);
+    }
+
     public function test_api_catalog_includes_public_and_protected_mobile_routes(): void
     {
         $this->loginAs();

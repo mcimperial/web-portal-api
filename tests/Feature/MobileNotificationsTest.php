@@ -13,6 +13,7 @@ use Modules\ClientMobileApp\App\Models\MobileNotification;
 use Modules\ClientMobileApp\App\Models\MobilePopup;
 use Modules\ClientMobileApp\App\Models\MobileUser;
 use Modules\ClientMobileApp\App\Services\MobileNotifier;
+use Modules\ClientMobileApp\App\Services\MobilePushService;
 use Tests\TestCase;
 
 class MobileNotificationsTest extends TestCase
@@ -144,6 +145,27 @@ class MobileNotificationsTest extends TestCase
         $this->postJson('/api/v1/mobile/notifications/read-all', ['platform' => 'ios'])->assertJsonPath('unread_count', 0);
         $this->getJson('/api/v1/mobile/notifications/unread-count?platform=ios')->assertJsonPath('unread_count', 0);
         $this->actingAs($other, 'mobile')->getJson('/api/v1/mobile/notifications/unread-count')->assertJsonPath('unread_count', 2);
+    }
+
+    public function test_deleted_notifications_are_not_pushed_by_deferred_delivery(): void
+    {
+        $user = $this->user('member@example.test');
+        MobileDeviceToken::create(['mobile_user_id' => $user->id, 'token_hash' => MobileDeviceToken::hashToken(self::ANDROID_TOKEN), 'token' => self::ANDROID_TOKEN, 'platform' => 'android']);
+        $push = \Mockery::mock(MobilePushService::class);
+        $push->shouldNotReceive('send');
+        $notifier = new MobileNotifier($push);
+        $console = new \ReflectionProperty(app(), 'isRunningInConsole');
+        $original = $console->getValue(app());
+        $console->setValue(app(), false);
+        try {
+            $personal = $notifier->notifyUser($user, 'admin_message', 'Personal', 'Private');
+            $broadcast = $notifier->broadcast('general', 'Broadcast', 'Everyone');
+            $personal->delete();
+            $broadcast->delete();
+            app()->terminate();
+        } finally {
+            $console->setValue(app(), $original);
+        }
     }
 
     public function test_pushes_are_sent_through_fcm_and_apns_and_invalid_tokens_are_pruned(): void

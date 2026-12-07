@@ -273,10 +273,17 @@ class MobileAdminController extends Controller
     {
         return response()->json(
             MobileNotification::query()
-                ->where(fn ($query) => $query->whereNull('mobile_user_id')->orWhere('type', 'admin_message'))
+                ->adminHistory()
                 ->with('user:id,name,email')
                 ->orderByDesc('id')->paginate(25)
         );
+    }
+
+    public function deleteNotification(int $id): JsonResponse
+    {
+        MobileNotification::query()->adminHistory()->whereKey($id)->firstOrFail()->delete();
+
+        return response()->json(['message' => 'Notification deleted.']);
     }
 
     public function sendNotification(Request $request, MobileNotifier $notifier): JsonResponse
