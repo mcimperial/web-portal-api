@@ -11,6 +11,8 @@ use Modules\ClientMobileApp\App\Models\MobileUser;
 
 class MemberAccess
 {
+    public const ACTIVATION_COMPANY_CODE = 'LLIBI';
+
     public static function resolve(Request $request, ?string $requestedMemberId = null): ?Masterlist
     {
         $user = $request->user();
@@ -44,16 +46,26 @@ class MemberAccess
         }
 
         $member = Masterlist::query()
-            ->select(['member_id'])
+            ->select(['member_id', 'company_code'])
             ->where('member_id', trim($memberId))
             ->whereDate('birth_date', $birthDate)
             ->first();
 
-        if ($member) {
-            $user->forceFill(['member_id' => $member->member_id])->save();
+        if (! $member || ! self::canActivateCompany($member->company_code)) {
+            return null;
         }
 
+        $user->forceFill(['member_id' => $member->member_id])->save();
+
         return $member;
+    }
+
+    public static function canActivateCompany(?string $companyCode): bool
+    {
+        $allowedCompanyCode = strtoupper(trim((string) self::ACTIVATION_COMPANY_CODE));
+
+        return $allowedCompanyCode === ''
+            || strtoupper(trim((string) $companyCode)) === $allowedCompanyCode;
     }
 
     public static function isMinorMember(Masterlist $member): bool

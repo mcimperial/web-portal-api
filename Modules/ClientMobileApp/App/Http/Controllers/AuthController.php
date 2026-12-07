@@ -15,6 +15,7 @@ use Illuminate\Validation\ValidationException;
 use Modules\ClientMobileApp\App\Models\MobileLegalDocument;
 use Modules\ClientMobileApp\App\Models\MobileUser;
 use Modules\ClientMobileApp\App\Models\RegistrationOtp;
+use Modules\ClientMobileApp\App\Services\MemberAccess;
 
 class AuthController extends Controller
 {
@@ -683,6 +684,12 @@ class AuthController extends Controller
         if (! $member) {
             throw ValidationException::withMessages([
                 'member_id' => ['No member found with the provided Member ID and Birth Date. Please check your details and try again.'],
+            ]);
+        }
+
+        if (! MemberAccess::canActivateCompany($member->company_code)) {
+            throw ValidationException::withMessages([
+                'member_id' => ['Only LLIBI members can activate an account at this time.'],
             ]);
         }
 

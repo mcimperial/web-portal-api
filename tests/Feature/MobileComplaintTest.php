@@ -73,6 +73,34 @@ class MobileComplaintTest extends TestCase
             ->assertJsonPath('data.0.source', 'custom');
     }
 
+    public function test_only_llibi_members_can_activate_or_link_an_account(): void
+    {
+        $this->createLoaTables();
+        $payload = [
+            'member_id' => 'MEM001',
+            'birth_date' => '1990-01-01',
+        ];
+
+        $this->postJson('/api/v1/mobile/activate', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('member_id');
+
+        $user = $this->mobileUser('member@example.test');
+        $this->actingAs($user, 'mobile')
+            ->postJson('/api/v1/mobile/member/link', $payload)
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'Member ID and date of birth do not match a masterlist record.');
+        $this->assertNull($user->member_id);
+
+        DB::connection('mysql_sync')->table('masterlist')
+            ->where('member_id', 'MEM001')
+            ->update(['company_code' => 'llibi']);
+
+        $this->postJson('/api/v1/mobile/activate', $payload)
+            ->assertOk()
+            ->assertJsonPath('member.company_code', 'llibi');
+    }
+
     public function test_custom_and_catalog_complaints_are_resolved_by_source_for_loa_submission(): void
     {
         $this->createLoaTables();
