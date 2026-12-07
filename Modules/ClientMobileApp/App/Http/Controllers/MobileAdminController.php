@@ -272,7 +272,10 @@ class MobileAdminController extends Controller
     public function notifications(): JsonResponse
     {
         return response()->json(
-            MobileNotification::query()->whereNull('mobile_user_id')->orderByDesc('id')->paginate(25)
+            MobileNotification::query()
+                ->where(fn ($query) => $query->whereNull('mobile_user_id')->orWhere('type', 'admin_message'))
+                ->with('user:id,name,email')
+                ->orderByDesc('id')->paginate(25)
         );
     }
 
@@ -282,16 +285,17 @@ class MobileAdminController extends Controller
             'title' => ['required', 'string', 'max:120'],
             'body' => ['required', 'string', 'max:500'],
             'route' => ['nullable', Rule::in(MobileNotifier::ROUTES)],
-            'platform' => ['nullable', Rule::in(MobileAppVersion::PLATFORMS)],
+            'platform' => ['nullable', Rule::in(MobileAppVersion::PLATFORMS), Rule::prohibitedIf($request->has('user_id'))],
+            'user_id' => ['sometimes', 'required', 'integer', Rule::exists('mysql.mobile_users', 'id')->where('is_active', true)],
         ]);
 
-        $notification = $notifier->broadcast(
-            'general',
-            $data['title'],
-            $data['body'],
-            array_filter(['route' => $data['route'] ?? null]),
-            $data['platform'] ?? null
-        );
+        $route = array_filter(['route' => $data['route'] ?? null]);
+        if (isset($data['user_id'])) {
+            $notification = $notifier->notifyUser((int) $data['user_id'], 'admin_message', $data['title'], $data['body'], $route);
+            abort_if($notification === null, 500, 'Unable to create the notification.');
+        } else {
+            $notification = $notifier->broadcast('general', $data['title'], $data['body'], $route, $data['platform'] ?? null);
+        }
 
         return response()->json(['data' => $notification->fresh()], 201);
     }
