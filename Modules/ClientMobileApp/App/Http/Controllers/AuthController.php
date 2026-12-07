@@ -16,6 +16,7 @@ use Modules\ClientMobileApp\App\Models\MobileLegalDocument;
 use Modules\ClientMobileApp\App\Models\MobileUser;
 use Modules\ClientMobileApp\App\Models\RegistrationOtp;
 use Modules\ClientMobileApp\App\Services\MemberAccess;
+use Modules\ClientMobileApp\App\Services\MobileNotifier;
 
 class AuthController extends Controller
 {
@@ -167,6 +168,15 @@ class AuthController extends Controller
             $user->tokens()->delete();
             $record->delete();
         });
+        // Devices are captured before they are forgotten, so every signed-out device still gets this alert.
+        app(MobileNotifier::class)->notifyUser(
+            $user,
+            'account',
+            'Your password was reset',
+            "Your LLIBI account password was reset and you were signed out of all devices. If this wasn't you, contact support immediately.",
+            ['route' => '/main/settings']
+        );
+        MobileNotifier::forgetDevices($user);
 
         return response()->json([
             'message' => 'Password reset successfully. You can now sign in.',
@@ -223,6 +233,15 @@ class AuthController extends Controller
             'email' => $validated['email'],
             'contact_number' => $validated['contact_number'] ?? null,
         ]);
+        if ($user->wasChanged(['name', 'email', 'contact_number'])) {
+            app(MobileNotifier::class)->notifyUser(
+                $user,
+                'account',
+                'Account details updated',
+                "Your account details were updated. If you didn't make this change, contact support.",
+                ['route' => '/main/settings']
+            );
+        }
 
         return response()->json([
             'message' => 'Account updated successfully.',
@@ -250,6 +269,13 @@ class AuthController extends Controller
         $user->update([
             'password' => Hash::make($validated['password']),
         ]);
+        app(MobileNotifier::class)->notifyUser(
+            $user,
+            'account',
+            'Password changed',
+            "Your LLIBI account password was changed. If this wasn't you, reset your password and contact support.",
+            ['route' => '/main/settings']
+        );
 
         return response()->json([
             'message' => 'Password changed successfully.',
@@ -262,6 +288,7 @@ class AuthController extends Controller
     public function logoutAll(Request $request)
     {
         $request->user()->tokens()->delete();
+        MobileNotifier::forgetDevices($request->user());
 
         return response()->json([
             'message' => 'Logged out from all devices successfully',

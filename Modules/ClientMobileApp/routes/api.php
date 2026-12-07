@@ -13,6 +13,7 @@ use Modules\ClientMobileApp\App\Http\Controllers\LegalDocumentController;
 use Modules\ClientMobileApp\App\Http\Controllers\LoaRequestController;
 use Modules\ClientMobileApp\App\Http\Controllers\MemberController;
 use Modules\ClientMobileApp\App\Http\Controllers\MobileAdminController;
+use Modules\ClientMobileApp\App\Http\Controllers\NotificationController;
 use Modules\ClientMobileApp\App\Http\Controllers\PopupController;
 use Modules\ClientMobileApp\App\Http\Controllers\TermsOfUseController;
 
@@ -62,6 +63,7 @@ Route::prefix('v1/mobile')->name('api.mobile.')->group(function () {
     // Public popup content (account-specific availability is protected below)
     Route::get('popups', [PopupController::class, 'index'])->name('popups.index');
     Route::get('legal-documents', [LegalDocumentController::class, 'index'])->name('legal-documents.index');
+    Route::get('app-version', [NotificationController::class, 'appVersion'])->name('app-version');
 });
 
 // Protected routes (authentication required)
@@ -79,6 +81,13 @@ Route::middleware(['auth:mobile', 'mobile.user'])->prefix('v1/mobile')->name('ap
     Route::get('callback-requests', [CallbackRequestController::class, 'index'])->name('callback-requests.index');
     Route::post('callback-requests', [CallbackRequestController::class, 'store'])->name('callback-requests.store');
     Route::post('member/link', [MemberController::class, 'link'])->name('member.link');
+
+    Route::post('notifications/register-device', [NotificationController::class, 'registerDevice'])->name('notifications.register-device')->middleware('throttle:30,1');
+    Route::post('notifications/unregister-device', [NotificationController::class, 'unregisterDevice'])->name('notifications.unregister-device');
+    Route::get('notifications', [NotificationController::class, 'index'])->name('notifications.index');
+    Route::get('notifications/unread-count', [NotificationController::class, 'unread'])->name('notifications.unread-count');
+    Route::post('notifications/read-all', [NotificationController::class, 'markAllRead'])->name('notifications.read-all');
+    Route::post('notifications/{id}/read', [NotificationController::class, 'markRead'])->whereNumber('id')->name('notifications.read');
 
     // Legacy route
     Route::get('clientmobileapp', fn (Request $request) => $request->user())->name('clientmobileapp');
@@ -125,4 +134,8 @@ Route::middleware('auth:sanctum')->prefix('v1/mobile-admin')->group(function () 
     Route::post('users/{mobileUser}/revoke', [MobileAdminController::class, 'revokeUser']);
     Route::delete('users/{mobileUser}', [MobileAdminController::class, 'deleteUser']);
     Route::get('apis', [MobileAdminController::class, 'apis']);
+    Route::get('notifications', [MobileAdminController::class, 'notifications']);
+    Route::post('notifications', [MobileAdminController::class, 'sendNotification']);
+    Route::get('app-versions', [MobileAdminController::class, 'appVersions']);
+    Route::put('app-versions/{platform}', [MobileAdminController::class, 'updateAppVersion'])->whereIn('platform', ['android', 'ios']);
 });

@@ -46,4 +46,21 @@ return [
         'timeout' => env('CLIENTCARE_API_TIMEOUT', 30),
     ],
 
+
+    // Firebase Cloud Messaging (HTTP v1) for Android push. Credentials: service-account JSON path (absolute or relative to the app root) or raw JSON.
+    'fcm' => [
+        'credentials' => env('FCM_CREDENTIALS'),
+        'project_id' => env('FCM_PROJECT_ID'),
+        'channel_id' => env('FCM_ANDROID_CHANNEL_ID', 'llibi_default'),
+    ],
+
+    // Apple Push Notification service (token-based .p8 auth) for iOS push.
+    'apns' => [
+        'key_id' => env('APNS_KEY_ID'),
+        'team_id' => env('APNS_TEAM_ID'),
+        'bundle_id' => env('APNS_BUNDLE_ID', 'app.llibi.mobile'),
+        'private_key' => env('APNS_PRIVATE_KEY'),
+        'production' => env('APNS_PRODUCTION', false),
+    ],
+
 ];
