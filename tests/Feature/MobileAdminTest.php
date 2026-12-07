@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Modules\ClientMobileApp\App\Http\Controllers\AuthController;
 use Modules\ClientMobileApp\App\Models\MobilePopup;
+use Modules\ClientMobileApp\App\Models\MobileNotification;
 use Modules\ClientMobileApp\App\Models\MobileUser;
 use Modules\ClientMobileApp\App\Models\RegistrationOtp;
 use Modules\ClientMobileApp\App\Services\MemberAccess;
@@ -321,6 +322,32 @@ class MobileAdminTest extends TestCase
         $request = Request::create('/api/v1/mobile/member');
         $request->setUserResolver(fn () => $activated->fresh());
         $this->assertNull(MemberAccess::resolve($request));
+    }
+
+    public function test_admin_can_send_a_personal_notification_without_broadcasting_it(): void
+    {
+        $this->loginAs();
+        $recipient = MobileUser::create(['name' => 'Recipient', 'email' => 'recipient@example.test', 'password' => 'hash', 'is_active' => true]);
+        $other = MobileUser::create(['name' => 'Other', 'email' => 'other@example.test', 'password' => 'hash', 'is_active' => true]);
+        $inactive = MobileUser::create(['name' => 'Inactive', 'email' => 'inactive@example.test', 'password' => 'hash', 'is_active' => false]);
+        $payload = ['title' => 'Hello', 'body' => 'Private update', 'route' => '/main/profile', 'user_id' => $recipient->id];
+
+        $this->postJson('/api/v1/mobile-admin/notifications', $payload)
+            ->assertCreated()->assertJsonPath('data.mobile_user_id', $recipient->id);
+        $this->assertSame(1, MobileNotification::visibleTo($recipient)->where('title', 'Hello')->count());
+        $this->assertSame(0, MobileNotification::visibleTo($other)->where('title', 'Hello')->count());
+        $this->getJson('/api/v1/mobile-admin/notifications')->assertOk()
+            ->assertJsonPath('data.0.user.email', 'recipient@example.test');
+
+        foreach ([null, 99999, $inactive->id] as $invalidId) {
+            $this->postJson('/api/v1/mobile-admin/notifications', [...$payload, 'user_id' => $invalidId])->assertUnprocessable();
+        }
+        $this->postJson('/api/v1/mobile-admin/notifications', [...$payload, 'platform' => 'ios'])->assertUnprocessable();
+        $this->assertSame(1, MobileNotification::count());
+
+        $this->postJson('/api/v1/mobile-admin/notifications', [
+            'title' => 'Broadcast', 'body' => 'Everyone', 'platform' => 'ios',
+        ])->assertCreated()->assertJsonPath('data.mobile_user_id', null);
     }
 
     public function test_api_catalog_includes_public_and_protected_mobile_routes(): void

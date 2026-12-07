@@ -4,6 +4,7 @@ namespace Modules\ClientMobileApp\App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class MobileNotification extends Model
 {
@@ -27,6 +28,11 @@ class MobileNotification extends Model
         'push_sent' => 'integer',
         'push_failed' => 'integer',
     ];
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(MobileUser::class, 'mobile_user_id');
+    }
 
     /**
      * Personal notifications plus broadcasts published since the account was created.
