@@ -689,7 +689,7 @@ class AuthController extends Controller
 
         if (! MemberAccess::canActivateCompany($member->company_code)) {
             throw ValidationException::withMessages([
-                'member_id' => ['Only LLIBI members can activate an account at this time.'],
+                'member_id' => ['Only LLIBI Employees and Dependents can activate an account at this time.'],
             ]);
         }
 
