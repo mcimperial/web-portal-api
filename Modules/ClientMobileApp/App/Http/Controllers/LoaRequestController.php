@@ -21,11 +21,13 @@ use Modules\ClientMobileApp\App\Models\Masterlist;
 use Modules\ClientMobileApp\App\Models\MobileComplaint;
 use Modules\ClientMobileApp\App\Models\MobileLoaRequestDetail;
 use Modules\ClientMobileApp\App\Models\MobileLoaRequestSubmission;
+use Modules\ClientMobileApp\App\Models\MobileLoaStatusSnapshot;
 use Modules\ClientMobileApp\App\Models\PortalComplaint;
 use Modules\ClientMobileApp\App\Models\PortalRequest;
 use Modules\ClientMobileApp\App\Services\ClientCareAuthenticationException;
 use Modules\ClientMobileApp\App\Services\ClientCareLoaApiService;
 use Modules\ClientMobileApp\App\Services\MemberAccess;
+use Modules\ClientMobileApp\App\Services\MobileNotifier;
 use RuntimeException;
 
 /**
@@ -475,6 +477,7 @@ class LoaRequestController extends Controller
 
             $submission->status = 'completed';
             $submission->save();
+            $this->notifySubmitted($request, $provider->name);
 
             return response()->json([
                 'message' => 'LOA request submitted successfully.',
@@ -501,6 +504,11 @@ class LoaRequestController extends Controller
 
         $submission->status = 'completed';
         $submission->save();
+        rescue(fn () => MobileLoaStatusSnapshot::updateOrCreate(
+            ['portal_request_id' => $loaRequest->id],
+            ['member_id' => $member->member_id, 'loa_status' => $loaRequest->loa_status]
+        ));
+        $this->notifySubmitted($request, $provider->name);
 
         return response()->json([
             'message' => 'LOA request submitted successfully.',
@@ -682,6 +690,17 @@ class LoaRequestController extends Controller
             $payload,
             Storage::disk('local')->get($attachmentPath),
             $file->getClientOriginalName()
+        );
+    }
+
+    private function notifySubmitted(Request $request, ?string $providerName): void
+    {
+        app(MobileNotifier::class)->notifyUser(
+            $request->user(),
+            'loa_submitted',
+            'LOA request submitted',
+            'Your LOA request'.($providerName ? " for {$providerName}" : '').' was submitted. We will notify you once it is reviewed.',
+            ['route' => '/main/active-claims']
         );
     }
 

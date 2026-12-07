@@ -2,8 +2,10 @@
 
 namespace Modules\ClientMobileApp\App\Providers;
 
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\ServiceProvider;
+use Modules\ClientMobileApp\App\Console\Commands\SyncMobileNotifications;
 
 class ClientMobileAppServiceProvider extends ServiceProvider
 {
@@ -37,7 +39,7 @@ class ClientMobileAppServiceProvider extends ServiceProvider
      */
     protected function registerCommands(): void
     {
-        // $this->commands([]);
+        $this->commands([SyncMobileNotifications::class]);
     }
 
     /**
@@ -45,10 +47,10 @@ class ClientMobileAppServiceProvider extends ServiceProvider
      */
     protected function registerCommandSchedules(): void
     {
-        // $this->app->booted(function () {
-        //     $schedule = $this->app->make(Schedule::class);
-        //     $schedule->command('inspire')->hourly();
-        // });
+        $this->app->booted(function () {
+            $schedule = $this->app->make(Schedule::class);
+            $schedule->command('mobile:sync-notifications')->everyMinute()->withoutOverlapping(10)->runInBackground();
+        });
     }
 
     /**

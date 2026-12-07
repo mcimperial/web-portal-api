@@ -13,6 +13,7 @@ use Modules\ClientMobileApp\App\Models\MobileCallbackRequest;
 use Modules\ClientMobileApp\App\Models\MobileConfiguration;
 use Modules\ClientMobileApp\App\Services\ClientCareAuthenticationException;
 use Modules\ClientMobileApp\App\Services\ClientCareLoaApiService;
+use Modules\ClientMobileApp\App\Services\MobileNotifier;
 
 class CallbackRequestController extends Controller
 {
@@ -110,6 +111,14 @@ class CallbackRequestController extends Controller
         $callback->update(['status' => $rejected ? 'failed' : 'submitted']);
         if ($rejected) {
             Log::warning('Mobile callback API returned a rejection.', ['callback_id' => $callback->id]);
+        } else {
+            app(MobileNotifier::class)->notifyUser(
+                $request->user(),
+                'callback_request',
+                'Callback request received',
+                'We received your callback request. Our team will contact you soon.',
+                ['route' => '/main/callback-request', 'callback_request_id' => $callback->id]
+            );
         }
 
         return $this->result($callback, true);

@@ -98,6 +98,7 @@ class MobileAdminTest extends TestCase
         $frequencyMigration->up();
         $termsMigration = require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_03_000001_add_terms_of_use_acceptance_to_mobile_users.php');
         $termsMigration->up();
+        (require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_07_000000_create_mobile_notifications_tables.php'))->up();
     }
 
     private function loginAs(string $role = 'admin', bool $active = true): void

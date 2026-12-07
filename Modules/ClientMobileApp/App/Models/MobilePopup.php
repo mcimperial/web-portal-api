@@ -26,6 +26,7 @@ class MobilePopup extends Model
         'sort_order',
         'starts_at',
         'ends_at',
+        'notified_at',
     ];
 
     protected $casts = [
@@ -34,6 +35,7 @@ class MobilePopup extends Model
         'sort_order' => 'integer',
         'starts_at' => 'datetime',
         'ends_at' => 'datetime',
+        'notified_at' => 'datetime',
     ];
 
     public function messages(): HasMany

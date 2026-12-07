@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Modules\ClientMobileApp\App\Services\MemberAccess;
+use Modules\ClientMobileApp\App\Services\MobileNotifier;
 
 /**
  * Member profile & dependents, sourced from llibiapp_sync.masterlist.
@@ -80,6 +81,14 @@ class MemberController extends Controller
                 'message' => 'Member ID and date of birth do not match a masterlist record.',
             ], 422);
         }
+
+        app(MobileNotifier::class)->notifyUser(
+            $request->user(),
+            'account',
+            'Membership linked',
+            'Your HMO membership is now linked to this account. You can view your coverage, claims and LOA requests.',
+            ['route' => '/main/home']
+        );
 
         return response()->json([
             'message' => 'Member linked successfully.',
