@@ -67,7 +67,7 @@ class MobilePushService
     {
         $credentials = $this->fcmCredentials();
         if ($credentials === null) {
-            Log::info('FCM is not configured; skipped Android push delivery.', ['devices' => count($devices)]);
+            Log::info('FCM is not configured; skipped Android push delivery.', ['devices' => count($devices), 'reason' => $this->fcmProblem()]);
 
             return ['sent' => 0, 'failed' => count($devices)];
         }
@@ -111,7 +111,7 @@ class MobilePushService
     private function sendApns(array $devices, string $title, string $body, array $data): array
     {
         if (! $this->apnsConfigured()) {
-            Log::info('APNs is not configured; skipped iOS push delivery.', ['devices' => count($devices)]);
+            Log::info('APNs is not configured; skipped iOS push delivery.', ['devices' => count($devices), 'reason' => $this->apnsProblem()]);
 
             return ['sent' => 0, 'failed' => count($devices)];
         }
@@ -172,6 +172,48 @@ class MobilePushService
         }
 
         return ['sent' => $sent, 'failed' => count($responses) - $sent];
+    }
+
+    /** Explains why FCM is unavailable, for the "not configured" log line. */
+    public function fcmProblem(): ?string
+    {
+        $raw = config('services.fcm.credentials');
+        if (blank($raw)) {
+            return 'services.fcm.credentials is empty (FCM_CREDENTIALS missing, or config cache is stale)';
+        }
+        if (! str_starts_with(ltrim($raw), '{')) {
+            $path = str_starts_with($raw, '/') ? $raw : base_path($raw);
+            if (! is_file($path)) {
+                return "credentials file not found: {$path}";
+            }
+            if (! is_readable($path)) {
+                return "credentials file not readable by the PHP user: {$path}";
+            }
+        }
+
+        return $this->fcmCredentials() === null ? 'credentials JSON is invalid or missing client_email/private_key' : null;
+    }
+
+    /** Explains why APNs is unavailable, for the "not configured" log line. */
+    public function apnsProblem(): ?string
+    {
+        foreach (['key_id' => 'APNS_KEY_ID', 'team_id' => 'APNS_TEAM_ID', 'bundle_id' => 'APNS_BUNDLE_ID', 'private_key' => 'APNS_PRIVATE_KEY'] as $key => $env) {
+            if (blank(config("services.apns.{$key}"))) {
+                return "services.apns.{$key} is empty ({$env} missing, or config cache is stale)";
+            }
+        }
+        $key = config('services.apns.private_key');
+        if (! str_contains($key, 'BEGIN PRIVATE KEY')) {
+            $path = str_starts_with($key, '/') ? $key : base_path($key);
+            if (! is_file($path)) {
+                return "private key file not found: {$path}";
+            }
+            if (! is_readable($path)) {
+                return "private key file not readable by the PHP user: {$path}";
+            }
+        }
+
+        return null;
     }
 
     /**
