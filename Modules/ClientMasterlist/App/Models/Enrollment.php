@@ -57,4 +57,9 @@ class Enrollment extends Model
     {
         return $this->belongsTo(\App\Models\Company::class, 'company_id');
     }
+
+    public function planCheckers()
+    {
+        return $this->hasMany(EnrollmentPlanChecker::class, 'enrollment_id')->orderBy('name');
+    }
 }

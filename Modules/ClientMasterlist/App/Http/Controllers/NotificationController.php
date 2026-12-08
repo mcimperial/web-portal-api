@@ -7,6 +7,9 @@ use Illuminate\Routing\Controller;
 use Modules\ClientMasterlist\App\Models\Notification;
 use Modules\ClientMasterlist\App\Models\Enrollee;
 use Modules\ClientMasterlist\App\Models\Attachment;
+use Modules\ClientMasterlist\App\Models\Enrollment;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 use Illuminate\Support\Facades\Schema;
 use \App\Http\Traits\UppercaseInput;
@@ -16,6 +19,19 @@ use \App\Http\Traits\LogsActions;
 class NotificationController extends Controller
 {
     use UppercaseInput, PasswordDeleteValidation, LogsActions;
+
+    private function validatePlanCheck(Enrollment $enrollment, $value): void
+    {
+        $name = strtoupper(trim((string) $value));
+        if ($name === '' || in_array($name, ['NONE', 'BLANK', 'NULL'], true)) {
+            return;
+        }
+        if (!$enrollment->planCheckers()->where('name', $name)->exists()) {
+            throw ValidationException::withMessages([
+                'plan_check' => 'The selected plan checker is not configured for this enrollment.',
+            ]);
+        }
+    }
 
     // List enrollees for notification
     public function enrollees()
@@ -60,7 +76,11 @@ class NotificationController extends Controller
                 $upperData[$key] = $this->uppercaseStrings([$key => $value])[$key];
             }
         }
-        $notification = Notification::create($upperData);
+        $notification = DB::transaction(function () use ($upperData) {
+            $enrollment = Enrollment::whereKey($upperData['enrollment_id'])->lockForUpdate()->firstOrFail();
+            $this->validatePlanCheck($enrollment, $upperData['plan_check'] ?? null);
+            return Notification::create($upperData);
+        });
         
         // Log the create action
         $this->logCreate($notification, [
@@ -101,7 +121,13 @@ class NotificationController extends Controller
                 $upperData[$key] = $this->uppercaseStrings([$key => $value])[$key];
             }
         }
-        $notification->update($upperData);
+        DB::transaction(function () use ($notification, $upperData) {
+            $enrollment = Enrollment::whereKey($notification->enrollment_id)->lockForUpdate()->firstOrFail();
+            if (array_key_exists('plan_check', $upperData)) {
+                $this->validatePlanCheck($enrollment, $upperData['plan_check']);
+            }
+            $notification->update($upperData);
+        });
         
         // Log the update action
         $this->logUpdate($notification, $oldValues, [

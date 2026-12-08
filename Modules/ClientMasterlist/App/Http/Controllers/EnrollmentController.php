@@ -24,6 +24,7 @@ use Modules\ClientMasterlist\App\Models\EnrollmentRole;
 use Modules\ClientMasterlist\App\Models\EnrollmentSyncLog;
 use Modules\ClientMasterlist\App\Services\Enrollments\EnrollmentAccessService;
 use Modules\ClientMasterlist\App\Services\Enrollments\EnrollmentPayloadService;
+use Modules\ClientMasterlist\App\Services\Enrollments\EnrollmentPlanCheckerService;
 
 class EnrollmentController extends Controller
 {
@@ -32,6 +33,7 @@ class EnrollmentController extends Controller
     public function __construct(
         private readonly EnrollmentPayloadService $payloadService,
         private readonly EnrollmentAccessService $accessService,
+        private readonly EnrollmentPlanCheckerService $planCheckerService,
     ) {
         $this->middleware(EnsureEnrollmentAccess::class)->only([
             'show',
@@ -63,16 +65,23 @@ class EnrollmentController extends Controller
                 ? $assigned
                 : array_values(array_intersect($assigned, $requested));
 
-            return Enrollment::whereIn('id', $idArray)->get();
+            return Enrollment::with('planCheckers')->whereIn('id', $idArray)->get();
         }
 
-        return Enrollment::all();
+        return Enrollment::with('planCheckers')->get();
     }
 
     public function store(StoreEnrollmentRequest $request)
     {
-        $payload = $this->payloadService->prepare($request->validated(), $request);
-        $enrollment = Enrollment::create($payload);
+        $validated = $request->validated();
+        $enrollment = DB::transaction(function () use ($validated, $request) {
+            $payload = $this->payloadService->prepare(Arr::except($validated, ['plan_checkers', 'expected_plan_checkers', 'plan_checker_notice', 'expected_plan_checker_notice']), $request);
+            $enrollment = Enrollment::create($payload);
+            if (array_key_exists('plan_checkers', $validated)) {
+                $this->planCheckerService->sync($enrollment, $validated['plan_checkers']);
+            }
+            return $enrollment->load('planCheckers');
+        });
         
         // Log the create action
         $this->logCreate($enrollment, ['request_data' => $request->all()]);
@@ -82,7 +91,7 @@ class EnrollmentController extends Controller
 
     public function show($id)
     {
-        return Enrollment::findOrFail($id);
+        return Enrollment::with('planCheckers')->findOrFail($id);
     }
 
     /**
@@ -95,10 +104,37 @@ class EnrollmentController extends Controller
 
     public function update(UpdateEnrollmentRequest $request, $id)
     {
-        $enrollment = Enrollment::findOrFail($id);
-        $oldValues = $enrollment->toArray();
-        $payload = $this->payloadService->prepare($request->validated(), $request);
-        $enrollment->update($payload);
+        $validated = $request->validated();
+        $oldValues = [];
+        $enrollment = DB::transaction(function () use ($id, $request, $validated, &$oldValues) {
+            $enrollment = Enrollment::whereKey($id)->lockForUpdate()->firstOrFail();
+            $oldValues = $enrollment->toArray();
+            $payload = $this->payloadService->prepare(Arr::except($validated, ['plan_checkers', 'expected_plan_checkers', 'plan_checker_notice', 'expected_plan_checker_notice']), $request);
+            $enrollment->update($payload);
+            if (array_key_exists('plan_checkers', $validated)) {
+                $this->planCheckerService->sync($enrollment, $validated['plan_checkers'], $validated['expected_plan_checkers'] ?? null);
+            }
+            if (array_key_exists('plan_checker_notice', $validated)) {
+                $notice = $validated['plan_checker_notice'];
+                $checker = $enrollment->planCheckers()->whereKey($notice['checker_id'])
+                    ->where('name', strtoupper(trim($notice['name'])))->first();
+                if (!$checker) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'plan_checker_notice.name' => 'The plan checker is not configured for this enrollment.',
+                    ]);
+                }
+                if ($checker->dependent_notice != $validated['expected_plan_checker_notice']) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'plan_checker_notice' => 'These notice settings changed elsewhere. Reopen the enrollment and try again.',
+                    ]);
+                }
+                foreach (['initial', 'third', 'submit'] as $stage) {
+                    $notice[$stage . '_enabled'] = (bool) $notice[$stage . '_enabled'];
+                }
+                $checker->update(['dependent_notice' => Arr::except($notice, ['name', 'checker_id'])]);
+            }
+            return $enrollment->load('planCheckers');
+        });
         
         // Log the update action
         $this->logUpdate($enrollment, $oldValues, ['request_data' => $request->all()]);
