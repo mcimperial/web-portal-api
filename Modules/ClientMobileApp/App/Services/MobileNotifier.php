@@ -131,6 +131,7 @@ class MobileNotifier
         $claimed = MobilePopup::currentlyActive()
             ->whereKey($popup->id)
             ->whereHas('messages')
+            ->where('send_notification', true)
             ->whereNull('notified_at')
             ->update(['notified_at' => now()]);
         if ($claimed !== 1) {
