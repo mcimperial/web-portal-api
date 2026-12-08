@@ -38,9 +38,7 @@ class MobileAdminController extends Controller
     public function storePopup(Request $request, MobileNotifier $notifier): JsonResponse
     {
         $data = $this->validatePopup($request);
-        $sendNotification = $data['send_notification'] ?? true;
-        unset($data['send_notification']);
-        $data['notified_at'] = $sendNotification ? null : now();
+        $data['send_notification'] = $data['send_notification'] ?? true;
         $popup = DB::connection('mysql')->transaction(function () use ($data) {
             $messages = $data['messages'];
             unset($data['messages']);
@@ -49,7 +47,7 @@ class MobileAdminController extends Controller
 
             return $popup->load('messages');
         });
-        if ($sendNotification) {
+        if ($popup->send_notification) {
             $notifier->announcePopup($popup);
         }
 
@@ -59,12 +57,6 @@ class MobileAdminController extends Controller
     public function updatePopup(Request $request, MobilePopup $popup, MobileNotifier $notifier): JsonResponse
     {
         $data = $this->validatePopup($request);
-        if (array_key_exists('send_notification', $data)) {
-            // true re-arms the announcement (sent now if live, otherwise once it goes live); false cancels a pending one.
-            $data['notified_at'] = $data['send_notification'] ? null : ($popup->notified_at ?? now());
-        }
-        $sendNotification = $data['send_notification'] ?? false;
-        unset($data['send_notification']);
         DB::connection('mysql')->transaction(function () use ($popup, $data) {
             $messages = $data['messages'];
             unset($data['messages']);
@@ -82,7 +74,8 @@ class MobileAdminController extends Controller
             }
             $popup->messages()->whereNotIn('id', $retainedIds)->delete();
         });
-        if ($sendNotification) {
+        // The stored preference re-announces only popups that have never been pushed.
+        if ($popup->send_notification) {
             $notifier->announcePopup($popup);
         }
 

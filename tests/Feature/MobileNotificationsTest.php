@@ -61,6 +61,7 @@ class MobileNotificationsTest extends TestCase
             '2026_11_25_000000_add_title_to_mobile_popup_messages_table.php',
             '2026_12_03_000000_add_mobile_popup_frequency_and_receipts.php',
             '2026_12_07_000000_create_mobile_notifications_tables.php',
+            '2026_12_08_000000_add_send_notification_to_mobile_popups.php',
         ] as $file) {
             (require base_path("Modules/ClientMobileApp/Database/migrations/{$file}"))->up();
         }

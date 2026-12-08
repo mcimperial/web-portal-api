@@ -100,6 +100,7 @@ class MobileAdminTest extends TestCase
         $termsMigration = require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_03_000001_add_terms_of_use_acceptance_to_mobile_users.php');
         $termsMigration->up();
         (require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_07_000000_create_mobile_notifications_tables.php'))->up();
+        (require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_08_000000_add_send_notification_to_mobile_popups.php'))->up();
     }
 
     private function loginAs(string $role = 'admin', bool $active = true): void
@@ -191,6 +192,32 @@ class MobileAdminTest extends TestCase
         $this->postJson('/api/v1/mobile-admin/popups', $payload)->assertCreated();
         $payload['starts_at'] = now()->addDays(2)->toIso8601String();
         $this->postJson('/api/v1/mobile-admin/popups', $payload)->assertUnprocessable();
+    }
+
+    public function test_popup_push_preference_is_stored_and_announces_only_once(): void
+    {
+        $this->loginAs();
+        $payload = [
+            'title' => 'Quiet popup', 'is_active' => true, 'show_decline_button' => false,
+            'sort_order' => 0, 'send_notification' => false,
+            'messages' => [['html_content' => '<p>Hello</p>', 'sort_order' => 0]],
+        ];
+        $created = $this->postJson('/api/v1/mobile-admin/popups', $payload)->assertCreated();
+        $created->assertJsonPath('data.send_notification', false)->assertJsonPath('data.notified_at', null);
+        $this->assertSame(0, MobileNotification::count());
+
+        $id = $created->json('data.id');
+        $payload['messages'][0]['id'] = $created->json('data.messages.0.id');
+        $payload['send_notification'] = true;
+        $this->putJson("/api/v1/mobile-admin/popups/{$id}", $payload)
+            ->assertOk()->assertJsonPath('data.send_notification', true);
+        $this->assertSame(1, MobileNotification::where('type', 'announcement')->count());
+        $this->assertNotNull(MobilePopup::find($id)->notified_at);
+
+        // The ticked preference survives later saves without re-sending the push.
+        $this->putJson("/api/v1/mobile-admin/popups/{$id}", $payload)
+            ->assertOk()->assertJsonPath('data.send_notification', true);
+        $this->assertSame(1, MobileNotification::where('type', 'announcement')->count());
     }
 
     public function test_configuration_hides_keys_preserves_existing_key_and_validates_third_party(): void

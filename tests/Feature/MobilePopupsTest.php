@@ -34,6 +34,7 @@ class MobilePopupsTest extends TestCase
         $frequencyMigration = require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_03_000000_add_mobile_popup_frequency_and_receipts.php');
         $frequencyMigration->up();
         (require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_07_000000_create_mobile_notifications_tables.php'))->up();
+        (require base_path('Modules/ClientMobileApp/Database/migrations/2026_12_08_000000_add_send_notification_to_mobile_popups.php'))->up();
     }
 
     public function test_seen_popups_remain_available_for_reopening_but_receipts_are_account_scoped(): void

@@ -14,6 +14,7 @@ class MobilePopup extends Model
 
     protected $attributes = [
         'display_frequency' => 'every_open',
+        'send_notification' => true,
     ];
 
     protected $fillable = [
@@ -26,12 +27,14 @@ class MobilePopup extends Model
         'sort_order',
         'starts_at',
         'ends_at',
+        'send_notification',
         'notified_at',
     ];
 
     protected $casts = [
         'is_active' => 'boolean',
         'show_decline_button' => 'boolean',
+        'send_notification' => 'boolean',
         'sort_order' => 'integer',
         'starts_at' => 'datetime',
         'ends_at' => 'datetime',

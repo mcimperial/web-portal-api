@@ -27,7 +27,7 @@ class SyncMobileNotifications extends Command
     public function handle(MobileNotifier $notifier): int
     {
         $announced = 0;
-        MobilePopup::currentlyActive()->whereNull('notified_at')->whereHas('messages')->get()
+        MobilePopup::currentlyActive()->where('send_notification', true)->whereNull('notified_at')->whereHas('messages')->get()
             ->each(function (MobilePopup $popup) use ($notifier, &$announced) {
                 $announced += (int) $notifier->announcePopup($popup);
             });
