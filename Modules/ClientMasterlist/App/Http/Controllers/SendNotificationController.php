@@ -12,6 +12,7 @@ use Modules\ClientMasterlist\App\Services\EmailSender;
 use Modules\ClientMasterlist\App\Models\Attachment;
 use Modules\ClientMasterlist\App\Http\Controllers\ExportEnrolleesController;
 use Modules\ClientMasterlist\App\Support\Exports\CsvAttachmentMerger;
+use Modules\ClientMasterlist\App\Services\Enrollments\PlanCheckerMatcher;
 use Illuminate\Support\Facades\DB;
 
 use Modules\ClientMasterlist\App\Models\Enrollee;
@@ -49,8 +50,13 @@ class SendNotificationController extends Controller
      */
     public function send(Request $request)
     {
+        $request->validate([
+            'enrollee_status' => 'nullable|string',
+            'apply_plan_check' => 'sometimes|boolean',
+        ]);
         $enrollmentType = $request->input('enrollment_type');
         $enrolleeStatus = $request->input('enrollee_status');
+        $applyStatusPlanCheck = !$request->has('apply_plan_check') || $request->boolean('apply_plan_check');
 
         // If enrollee_status is provided, find all enrollees with that status for this enrollment
         if ($enrolleeStatus && $request->has('notification_id')) {
@@ -87,11 +93,9 @@ class SendNotificationController extends Controller
 
                 $enrollees = $enrolleeQuery->get();
 
-                $enrollees = $this->filterEnrolleesByPlanCheck(
-                    $enrollees,
-                    $notification,
-                    $this->resolveCompanyCode($notification, $enrollmentId)
-                );
+                if ($applyStatusPlanCheck) {
+                    $enrollees = $this->filterEnrolleesByPlanCheck($enrollees, $notification);
+                }
 
                 // For APPROVED BY HMO W/ PENDING DEPS, additionally filter out principals
                 // whose ALL non-skipped dependents are already completed (no PENDING deps)
@@ -150,6 +154,7 @@ class SendNotificationController extends Controller
 
         $requestType = strtolower((string) $request->input('type', 'manual'));
         $planCheck = $this->normalizePlanCheck($notification->plan_check ?? null);
+        $data['_plan_check'] = $enrolleeStatus && !$applyStatusPlanCheck ? '' : $planCheck;
 
         // Ensure at least one recipient field (TO, CC, or BCC) is provided
         $hasTo = !empty(trim($data['to'] ?? ''));
@@ -183,7 +188,6 @@ class SendNotificationController extends Controller
             // If use_saved is true, ignore 'to' and 'cc' from request and use saved values
             $data['enrollee_id'] = $data['attach_enrollee_id'] ?? ($data['enrollee_id'] ?? null);
             $data['_request_type'] = $requestType;
-            $data['_plan_check'] = $planCheck;
 
             if ($requestType !== 'scheduled' && $planCheck !== '') {
                 if ($this->isIdList($data['to'])) {
@@ -228,7 +232,7 @@ class SendNotificationController extends Controller
      */
     private function sendToMultipleEmails($data, $notification)
     {
-        if ($this->normalizePlanCheck($notification->plan_check ?? null) !== '' && !empty($data['enrollee_id'])) {
+        if ($this->normalizePlanCheck($data['_plan_check'] ?? ($notification->plan_check ?? null)) !== '' && !empty($data['enrollee_id'])) {
             $enrollee = Enrollee::with(['healthInsurance', 'enrollment.company'])->find($data['enrollee_id']);
             if ($enrollee && !$this->enrolleeMatchesPlanCheck($enrollee, $notification)) {
                 return response()->json([
@@ -722,7 +726,7 @@ class SendNotificationController extends Controller
             ], 422);
         }
 
-        if ($this->normalizePlanCheck($notification->plan_check ?? null) !== '') {
+        if ($this->normalizePlanCheck($data['_plan_check'] ?? ($notification->plan_check ?? null)) !== '') {
             $planMismatchIds = $this->getPlanCheckMismatchEnrolleeIds($toRaw, $notification);
             if (!empty($planMismatchIds)) {
                 return response()->json([
@@ -1130,8 +1134,7 @@ class SendNotificationController extends Controller
 
         $enrollees = $this->filterEnrolleesByPlanCheck(
             $enrollees,
-            $notification,
-            $this->resolveCompanyCode($notification, $enrollmentId)
+            $notification
         );
 
         if ($enrollees->count() > 0) {
@@ -1231,8 +1234,7 @@ class SendNotificationController extends Controller
 
         $enrollees = $this->filterEnrolleesByPlanCheck(
             $enrollees,
-            $notification,
-            $this->resolveCompanyCode($notification, $enrollmentId)
+            $notification
         );
 
         if ($enrollees->count() === 0) {
@@ -1312,8 +1314,7 @@ class SendNotificationController extends Controller
 
         $enrollees = $this->filterEnrolleesByPlanCheck(
             $enrollees,
-            $notification,
-            $this->resolveCompanyCode($notification, $enrollmentId)
+            $notification
         );
 
         if ($enrollees->count() > 0) {
@@ -3027,74 +3028,34 @@ class SendNotificationController extends Controller
         ];
     }
 
-    /**
-     * Send SMS notification to enrollee's mobile number
-     */
-    private function resolveCompanyCode($notification = null, $enrollmentId = null): ?string
-    {
-        $companyCode = null;
-
-        if ($notification && isset($notification->enrollment) && $notification->enrollment && isset($notification->enrollment->company)) {
-            $companyCode = $notification->enrollment->company->company_code ?? null;
-        }
-
-        if (!$companyCode && $enrollmentId) {
-            $enrollment = \Modules\ClientMasterlist\App\Models\Enrollment::with('company')->find($enrollmentId);
-            $companyCode = $enrollment->company->company_code ?? null;
-        }
-
-        return strtoupper(trim((string) ($companyCode ?? '')));
-    }
-
-    /**
-     * Apply plan_check filtering with company-specific rules.
-     */
-    private function filterEnrolleesByPlanCheck($enrollees, $notification = null, ?string $companyCode = null)
+    private function filterEnrolleesByPlanCheck($enrollees, $notification = null)
     {
         if (!$notification || !method_exists($enrollees, 'filter')) {
             return $enrollees;
         }
 
         $planCheck = $this->normalizePlanCheck($notification->plan_check ?? null);
-        $companyCode = strtoupper(trim((string) ($companyCode ?? '')));
-
         if ($planCheck === '') {
             return $enrollees;
         }
 
-        if ($companyCode === 'OYSTERPH') {
-            return $enrollees->filter(function ($enrollee) use ($planCheck) {
-                $plan = strtoupper(trim((string) ($enrollee->healthInsurance?->plan ?? '')));
-
-                if ($planCheck === 'BEST IN CLASS') {
-                    return str_contains($plan, 'BEST IN CLASS');
-                }
-
-                return $plan === '' || str_contains($plan, 'COMPETITIVE');
-            });
+        $enrollment = $notification->enrollment;
+        if (!$enrollment) {
+            throw new \RuntimeException('Cannot check the plan: notification enrollment was not found.');
         }
+        $enrollment->loadMissing('planCheckers');
+        $checker = $enrollment->planCheckers->first(
+            fn ($item) => strtoupper(trim($item->name)) === $planCheck
+        );
+        if (!$checker) {
+            throw new \RuntimeException('Cannot check the plan: the notification plan checker is not configured.');
+        }
+        $matcher = new PlanCheckerMatcher();
 
-        return $enrollees->filter(function ($enrollee) use ($planCheck) {
-            $plan = strtoupper(trim((string) ($enrollee->healthInsurance?->plan ?? '')));
-
-            if ($planCheck === 'GOLD') {
-                return str_contains($plan, 'GOLD');
-            }
-
-            if ($planCheck === 'PLATINUM') {
-                return str_contains($plan, 'PLATINUM');
-            }
-
-            if ($planCheck === 'COMPETITIVE') {
-                return $plan === '' || str_contains($plan, 'COMPETITIVE');
-            }
-
-            if ($planCheck === 'BEST IN CLASS') {
-                return str_contains($plan, 'BEST IN CLASS');
-            }
-
-            return true;
-        });
+        return $enrollees->filter(fn ($enrollee) => $matcher->matches(
+            $enrollee->healthInsurance?->plan,
+            $checker->name
+        ));
     }
 
     /**
@@ -3102,12 +3063,9 @@ class SendNotificationController extends Controller
      */
     private function enrolleeMatchesPlanCheck($enrollee, $notification): bool
     {
-        $companyCode = $this->resolveCompanyCode($notification, $enrollee->enrollment_id ?? null);
-
         return $this->filterEnrolleesByPlanCheck(
             collect([$enrollee]),
-            $notification,
-            $companyCode
+            $notification
         )->isNotEmpty();
     }
 
@@ -3145,13 +3103,7 @@ class SendNotificationController extends Controller
     private function getPlanCheckMismatchMessage($notification, array $mismatchIds): string
     {
         $planCheck = $this->normalizePlanCheck($notification->plan_check ?? null);
-        $expected = match ($planCheck) {
-            'COMPETITIVE' => 'OYSTERPH - COMPETITIVE',
-            'BEST IN CLASS' => 'OYSTERPH - BEST IN CLASS',
-            'GOLD' => 'GP - GOLD',
-            'PLATINUM' => 'GP - PLATINUM',
-            default => $planCheck ?: 'selected plan',
-        };
+        $expected = $planCheck ?: 'selected plan';
 
         return 'Selected enrollee(s) do not match the plan_check requirement (' . $expected . '). Mismatched enrollee ID(s): ' . implode(', ', $mismatchIds) . '.';
     }

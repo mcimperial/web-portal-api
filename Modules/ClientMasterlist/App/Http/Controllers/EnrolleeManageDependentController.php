@@ -11,6 +11,7 @@ use Modules\ClientMasterlist\App\Models\Dependent;
 use Modules\ClientMasterlist\App\Models\Notification;
 
 use Modules\ClientMasterlist\App\Http\Controllers\SendNotificationController;
+use Modules\ClientMasterlist\App\Services\Enrollments\PlanCheckerMatcher;
 
 use App\Http\Traits\UppercaseInput;
 use App\Http\Traits\LogsActions;
@@ -21,7 +22,7 @@ class EnrolleeManageDependentController extends Controller
 
     public function show($uuid)
     {
-        $enrollee = Enrollee::with(['dependents.healthInsurance', 'healthInsurance',  'enrollment', 'enrollment.company'])->where('uuid', $uuid)->first();
+        $enrollee = Enrollee::with(['dependents.healthInsurance', 'healthInsurance', 'enrollment.company', 'enrollment.planCheckers'])->where('uuid', $uuid)->first();
 
         if (!$enrollee) {
             return response()->json(['message' => 'Enrollee not found'], 404);
@@ -51,8 +52,22 @@ class EnrolleeManageDependentController extends Controller
         });
 
         // Return enrollee with dependents including skip hierarchy fields
+        $matcher = new PlanCheckerMatcher();
+        $plan = $enrollee->healthInsurance?->plan;
+        $checker = $enrollee->enrollment?->planCheckers
+            ->filter(fn ($item) => is_array($item->dependent_notice)
+                && (($item->dependent_notice['initial_enabled'] ?? false) || ($item->dependent_notice['third_enabled'] ?? false) || ($item->dependent_notice['submit_enabled'] ?? false))
+                && $matcher->matches($plan, $item->name))
+            ->sort(function ($a, $b) use ($matcher) {
+                return $matcher->specificity($b->name) <=> $matcher->specificity($a->name)
+                    ?: strcmp($a->name, $b->name);
+            })->first();
+        $enrollee->enrollment?->unsetRelation('planCheckers');
         $enrolleeArr = $enrollee->toArray();
         $enrolleeArr['dependents'] = $dependentsWithSkipHierarchy;
+        $enrolleeArr['dependent_notice'] = $checker
+            ? array_merge(['checker_name' => $checker->name], $checker->dependent_notice)
+            : null;
 
         return response()->json($enrolleeArr);
     }
