@@ -144,6 +144,28 @@ class MobileComplaintTest extends TestCase
         );
     }
 
+    public function test_health_information_consent_is_validated_and_saved_with_loa_details(): void
+    {
+        $this->createLoaTables();
+        DB::connection('mysql')->table('mobile_configuration')->update(['config_value' => 'system']);
+        $payload = $this->loaPayload();
+        $payload['mobile_details']['health_information_consent'] = false;
+        $this->actingAs($this->mobileUser('member@example.test', 'MEM001'), 'mobile')
+            ->withHeader('Idempotency-Key', '53c98094-0f65-45f2-8082-ef21c2b85408')
+            ->postJson('/api/v1/mobile/loa/requests', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('mobile_details.health_information_consent');
+
+        $payload['mobile_details']['health_information_consent'] = true;
+        $response = $this->postJson('/api/v1/mobile/loa/requests', $payload)
+            ->assertCreated()
+            ->assertJsonPath('request.mobile_details.health_information_consent', true);
+        $details = DB::connection('mysql')->table('mobile_loa_request_details')
+            ->where('portal_request_id', $response->json('request.id'))
+            ->value('details');
+        $this->assertTrue(json_decode($details, true, flags: JSON_THROW_ON_ERROR)['health_information_consent']);
+    }
+
     public function test_replayed_consultation_and_laboratory_submissions_create_one_portal_row_each(): void
     {
         $this->createLoaTables();
