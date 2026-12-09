@@ -177,7 +177,7 @@ class MaxicarePayrollExportTest extends TestCase
         }
     }
 
-    public function test_payroll_requires_legacy_permission_and_maxicare_provider(): void
+    public function test_payroll_requires_legacy_permission_and_supported_provider(): void
     {
         try {
             (new ExportEnrolleesController())->exportEnrollees($this->request([], false));
@@ -189,10 +189,20 @@ class MaxicarePayrollExportTest extends TestCase
         DB::table('cm_insurance_provider')->where('id', 1)->update(['title' => 'OTHER']);
         try {
             (new ExportEnrolleesController())->exportEnrollees($this->request());
-            $this->fail('Non-Maxicare provider was accepted.');
+            $this->fail('Unsupported provider was accepted.');
         } catch (HttpException $exception) {
             $this->assertSame(422, $exception->getStatusCode());
         }
+    }
+
+    public function test_philcare_uses_the_same_payroll_eligibility_rules(): void
+    {
+        DB::table('cm_insurance_provider')->where('id', 1)->update(['title' => ' philcare ']);
+        $this->addPerson(1);
+        $this->addPerson(2, [], ['coverage_end_date' => '2026-12-01']);
+        $this->addPerson(3, [], [], 1);
+        $this->addPerson(4, [], ['certificate_number' => null], 1);
+        $this->assertSame([['First Name'], ['Principal1'], ['Dependent3']], $this->csv());
     }
 
     public function test_payroll_requires_enrollment_access(): void
