@@ -420,6 +420,31 @@ class MobileComplaintTest extends TestCase
             ->assertJsonPath('data.0.mobile_details.patient_member_id', 'ADULT01');
     }
 
+    public function test_loa_history_includes_client_and_provider_remarks(): void
+    {
+        $this->createLoaTables();
+        DB::connection('mysql_masterlist')->table('app_portal_clients')->insert([
+            'id' => 'CLIENT-1',
+            'remarks' => 'Please provide additional information.',
+            'provider_remarks' => 'The service is not covered.',
+        ]);
+        DB::connection('mysql_masterlist')->table('app_portal_requests')->insert([
+            'client_id' => 'CLIENT-1',
+            'member_id' => 'MEM001',
+            'provider_id' => 1,
+            'provider' => 'Test Hospital',
+            'loa_type' => 'consultation',
+            'complaint' => 'Headache',
+            'loa_status' => 'Denied',
+        ]);
+
+        $this->actingAs($this->mobileUser('member@example.test', 'MEM001'), 'mobile')
+            ->getJson('/api/v1/mobile/loa/requests')
+            ->assertOk()
+            ->assertJsonPath('data.0.remarks', 'Please provide additional information.')
+            ->assertJsonPath('data.0.provider_remarks', 'The service is not covered.');
+    }
+
     public function test_spouse_can_request_for_principal_with_consent_and_history_is_patient_scoped(): void
     {
         $this->createLoaTables();
@@ -787,6 +812,11 @@ class MobileComplaintTest extends TestCase
             $table->string('loa_status');
             $table->date('used_date')->nullable();
             $table->timestamps();
+        });
+        Schema::connection('mysql_masterlist')->create('app_portal_clients', function (Blueprint $table) {
+            $table->string('id')->primary();
+            $table->text('remarks')->nullable();
+            $table->text('provider_remarks')->nullable();
         });
     }
 }
