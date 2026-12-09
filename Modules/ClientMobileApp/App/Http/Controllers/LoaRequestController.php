@@ -58,10 +58,13 @@ class LoaRequestController extends Controller
 
         $portalQuery = PortalRequest::query()
             ->where(function ($query) use ($member, $familyClaimRequestIds) {
-                $query->where('member_id', $member->member_id)
-                    ->orWhereIn('id', $familyClaimRequestIds);
+                $query->where('app_portal_requests.member_id', $member->member_id)
+                    ->orWhereIn('app_portal_requests.id', $familyClaimRequestIds);
             })
-            ->when($request->filled('status'), fn ($q) => $q->where('loa_status', $request->status));
+            ->when(
+                $request->filled('status'),
+                fn ($q) => $q->where('app_portal_requests.loa_status', $request->status)
+            );
         $thirdPartyQuery = MobileLoaRequestSubmission::query()
             ->where(function ($query) use ($member, $familyRequesterIds) {
                 $query->where('member_id', $member->member_id);
@@ -91,8 +94,21 @@ class LoaRequestController extends Controller
         $thirdPartyTotal = (clone $thirdPartyQuery)->count();
 
         $portalRequests = (clone $portalQuery)
-            ->select(PortalRequest::PUBLIC_COLUMNS)
-            ->orderByDesc('created_at')
+            ->leftJoin(
+                'app_portal_clients',
+                'app_portal_clients.id',
+                '=',
+                'app_portal_requests.client_id'
+            )
+            ->select([
+                ...array_map(
+                    static fn (string $column): string => "app_portal_requests.{$column} as {$column}",
+                    PortalRequest::PUBLIC_COLUMNS
+                ),
+                'app_portal_clients.remarks as remarks',
+                'app_portal_clients.provider_remarks as provider_remarks',
+            ])
+            ->orderByDesc('app_portal_requests.created_at')
             ->limit($candidateCount)
             ->get();
 
