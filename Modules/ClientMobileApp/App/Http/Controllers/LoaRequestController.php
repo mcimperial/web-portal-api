@@ -231,6 +231,7 @@ class LoaRequestController extends Controller
             'mobile_details.patient_first_name' => ['required', 'string', 'max:255'],
             'mobile_details.patient_birth_date' => ['required', 'date_format:Y-m-d'],
             'mobile_details.dependent_consent' => ['sometimes', 'boolean'],
+            'mobile_details.health_information_consent' => ['sometimes', 'accepted'],
             'mobile_details.contact_number' => ['sometimes', 'nullable', 'string', 'regex:/^09[0-9]{9}$/'],
             'mobile_details.alternate_email' => ['sometimes', 'nullable', 'email', 'max:255'],
             'mobile_details.notes' => ['sometimes', 'nullable', 'string', 'max:2000'],
