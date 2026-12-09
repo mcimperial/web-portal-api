@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Log;
 use Modules\ClientMasterlist\App\Models\BillingRecord;
 use Modules\ClientMasterlist\App\Models\Enrollee;
 use Modules\ClientMasterlist\App\Models\Enrollment;
+use Modules\ClientMasterlist\App\Services\Enrollments\EnrollmentAccessService;
 use Modules\ClientMasterlist\App\Support\Exports\EnrolleeExportDefinition;
 use App\Http\Traits\UppercaseInput;
 use App\Models\Company;
@@ -15,6 +16,17 @@ use App\Models\Company;
 class ExportEnrolleesController extends Controller
 {
     use UppercaseInput;
+
+    private const PAYROLL_COLUMNS = [
+        'enrollment_status', 'relation', 'employee_id', 'first_name', 'last_name',
+        'middle_name', 'suffix', 'birth_date', 'gender', 'marital_status',
+        'email1', 'email2', 'phone1', 'phone2', 'address', 'department',
+        'position', 'employment_start_date', 'employment_end_date', 'back_date',
+        'notes', 'plan', 'premium', 'principal_mbl', 'principal_room_and_board',
+        'dependent_mbl', 'dependent_room_and_board', 'is_renewal', 'is_company_paid',
+        'coverage_start_date', 'coverage_end_date', 'certificate_number',
+        'certificate_date_issued', 'status',
+    ];
 
     private function requestValue(Request $request, string $key, $default = null)
     {
@@ -53,10 +65,16 @@ class ExportEnrolleesController extends Controller
 
     public function exportEnrollees(Request $request)
     {
+        $isPayroll = $request->query->has('payroll_month');
+        if ($isPayroll) {
+            $this->validatePayrollRequest($request);
+        }
+
         return $this->runExport(
             $request,
             $this->requestBoolean($request, 'for_attachment'),
             false,
+            $isPayroll,
         );
     }
 
@@ -65,9 +83,9 @@ class ExportEnrolleesController extends Controller
         return $this->runExport($request, true, true);
     }
 
-    private function runExport(Request $request, bool $isForAttachment, bool $updateSubmitted): \Symfony\Component\HttpFoundation\Response
+    private function runExport(Request $request, bool $isForAttachment, bool $updateSubmitted, bool $isPayroll = false): \Symfony\Component\HttpFoundation\Response
     {
-        $filters = $this->extractFilters($request);
+        $filters = $this->extractFilters($request, $isPayroll);
         $withDependents = $filters['with_dependents'];
         $includeBillingColumns = $filters['include_billing_columns'];
 
@@ -82,19 +100,24 @@ class ExportEnrolleesController extends Controller
             : $this->emptyBillingContext();
 
         $columns = $this->resolveColumns($request, $exportType, $isForAttachment);
-        $columns = $this->ensureCompareColumnsIncluded($columns, $compareRules);
-        [$columns, $isRenewal] = $this->processColumns($columns, $enrollees, $exportType, $filters['export_enrollment_type'] ?? null);
-        $columns = $this->expandUnmappedColumns($columns, $enrollees);
+        if ($isPayroll) {
+            $columns = $this->normalizeColumns($this->requestArray($request, 'columns'));
+            $isRenewal = false;
+        } else {
+            $columns = $this->ensureCompareColumnsIncluded($columns, $compareRules);
+            [$columns, $isRenewal] = $this->processColumns($columns, $enrollees, $exportType, $filters['export_enrollment_type'] ?? null);
+            $columns = $this->expandUnmappedColumns($columns, $enrollees);
+        }
         if ($includeBillingColumns) {
             $columns = $this->appendBillingColumns($columns, $billingContext['columns']);
         }
 
         // Use DEFAULT labels when use_selected_columns is checked
-        $useDefaultLabels = $this->requestBoolean($request, 'use_selected_columns');
+        $useDefaultLabels = $isPayroll || $this->requestBoolean($request, 'use_selected_columns');
         $headers = $this->generateHeaders($columns, $exportType, $useDefaultLabels, $billingContext['labels']);
 
         // Use DEFAULT column values when use_selected_columns is checked
-        $useDefaultValues = $this->requestBoolean($request, 'use_selected_columns');
+        $useDefaultValues = $isPayroll || $this->requestBoolean($request, 'use_selected_columns');
         $rows = $this->generateRows($enrollees, $columns, $withDependents, $exportType, $useDefaultValues, $isRenewal, $compareRules, $billingContext);
         if ($withLowercaseOutput) {
             $rows = $this->applyLowercaseToRows($rows);
@@ -116,9 +139,38 @@ class ExportEnrolleesController extends Controller
     // HELPER METHODS
     // =========================================================================
 
-    private function extractFilters(Request $request): array
+    private function validatePayrollRequest(Request $request): void
+    {
+        $request->validate([
+            'payroll_month' => ['required', 'date_format:Y-m'],
+            'enrollment_id' => ['required', 'integer'],
+            'columns' => ['required', 'array', 'min:1'],
+            'columns.*' => ['required', 'string', 'distinct', \Illuminate\Validation\Rule::in(self::PAYROLL_COLUMNS)],
+            'with_dependents' => ['sometimes', 'boolean'],
+            'for_attachment' => ['prohibited'],
+        ]);
+
+        $user = $request->user();
+        abort_unless($user && ($user->isSuperAdmin() || $user->hasPermission('self-enrollment.enrollees.export-legacy')), 403);
+
+        $enrollment = Enrollment::with('insuranceProvider')->findOrFail($request->input('enrollment_id'));
+        abort_unless(app(EnrollmentAccessService::class)->hasAccess($user, $enrollment), 403);
+        abort_unless(strtoupper(trim($enrollment->insuranceProvider?->title ?? '')) === 'MAXICARE', 422, 'Payroll export is only available for Maxicare.');
+    }
+
+    private function extractFilters(Request $request, bool $isPayroll = false): array
     {
         $withDependents = $this->requestBoolean($request, 'with_dependents', $this->requestBoolean($request, 'include_dependents'));
+
+        if ($isPayroll) {
+            return [
+                'enrollment_id' => $this->requestValue($request, 'enrollment_id'),
+                'enrollment_status' => 'APPROVED',
+                'payroll_month' => $this->requestValue($request, 'payroll_month'),
+                'with_dependents' => $withDependents,
+                'include_billing_columns' => false,
+            ];
+        }
 
         $includeBillingColumns = $this->requestBoolean($request, 'include_billing_columns');
 
@@ -225,6 +277,10 @@ class ExportEnrolleesController extends Controller
 
     private function applyDependentFilters($query, array $filters, ?array $statuses = null)
     {
+        if (isset($filters['payroll_month'])) {
+            $this->applyPayrollEligibility($query, $filters['payroll_month']);
+        }
+
         if ($statuses && count($statuses) > 0) {
             $query->whereIn('enrollment_status', $statuses);
         }
@@ -275,6 +331,11 @@ class ExportEnrolleesController extends Controller
             $query->where('enrollment_id', $filters['enrollment_id']);
         }
 
+        if (isset($filters['payroll_month'])) {
+            $this->applyPayrollEligibility($query, $filters['payroll_month']);
+            return;
+        }
+
         $enrollmentStatus = $filters['enrollment_status'] ?? '';
         if ($enrollmentStatus !== 'APPROVED' && $enrollmentStatus !== 'RESIGNED') {
             $query->where('status', 'ACTIVE')->whereNull('deleted_at');
@@ -285,6 +346,23 @@ class ExportEnrolleesController extends Controller
         }
 
         $this->applyDateFilters($query, $filters);
+    }
+
+    private function applyPayrollEligibility($query, string $month): void
+    {
+        $firstDay = $month . '-01';
+        $query->where('status', 'ACTIVE')
+            ->where('enrollment_status', 'APPROVED')
+            ->whereHas('healthInsurance', function ($insurance) use ($firstDay) {
+                $insurance->whereNotNull('certificate_number')
+                    ->whereRaw("TRIM(certificate_number) <> ''")
+                    ->whereNotNull('coverage_start_date')
+                    ->whereDate('coverage_start_date', '<=', $firstDay)
+                    ->where(function ($end) use ($firstDay) {
+                        $end->whereNull('coverage_end_date')
+                            ->orWhereDate('coverage_end_date', '>', $firstDay);
+                    });
+            });
     }
 
     private function applyDateFilters($query, array $filters)
