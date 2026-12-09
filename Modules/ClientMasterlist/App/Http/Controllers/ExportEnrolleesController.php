@@ -155,7 +155,7 @@ class ExportEnrolleesController extends Controller
 
         $enrollment = Enrollment::with('insuranceProvider')->findOrFail($request->input('enrollment_id'));
         abort_unless(app(EnrollmentAccessService::class)->hasAccess($user, $enrollment), 403);
-        abort_unless(strtoupper(trim($enrollment->insuranceProvider?->title ?? '')) === 'MAXICARE', 422, 'Payroll export is only available for Maxicare.');
+        abort_unless(in_array(strtoupper(trim($enrollment->insuranceProvider?->title ?? '')), ['MAXICARE', 'PHILCARE'], true), 422, 'Payroll export is only available for Maxicare and Philcare.');
     }
 
     private function extractFilters(Request $request, bool $isPayroll = false): array
