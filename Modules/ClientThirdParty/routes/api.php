@@ -52,6 +52,7 @@ Route::middleware(['auth:sanctum'])->prefix('v1')->name('api.')->group(function 
     Route::prefix('third-party/credentials')->name('credentials.')->controller(ApiCredentialController::class)->group(function () {
         Route::get('/',             'index')->middleware('rbac:third_party_api,view')->name('index');
         Route::post('/',            'store')->middleware('rbac:third_party_api,create')->name('store');
+        Route::get('/usage-logs', 'usageLogs')->middleware('rbac:third_party_api,view')->name('all-usage-logs');
         Route::get('/{id}/usage-logs', 'usageLogs')->middleware('rbac:third_party_api,view')->name('usage-logs');
         Route::get('/{id}',         'show')->middleware('rbac:third_party_api,view')->name('show');
         Route::put('/{id}',         'update')->middleware('rbac:third_party_api,update')->name('update');

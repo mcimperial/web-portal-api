@@ -4,15 +4,21 @@ namespace Modules\ClientThirdParty\App\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Http\Traits\UppercaseInput;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
+use JsonException;
+use Modules\ClientMasterlist\App\Models\Dependent;
 use Modules\ClientMasterlist\App\Models\Enrollment;
 use Modules\ClientMasterlist\App\Models\Enrollee;
-use Modules\ClientMasterlist\App\Models\Dependent;
 use Modules\ClientMasterlist\App\Models\HealthInsurance;
 use Modules\ClientThirdParty\App\Models\ApiCredential;
+use Throwable;
 
 /**
  * @group Third-Party Enrollment API
@@ -339,95 +345,120 @@ class EnrollmentApiController extends Controller
         $errors = [];
 
         foreach ($items as $index => $item) {
-            if (!is_array($item)) {
-                $errors[] = [
-                    'index' => $index,
-                    'provider' => null,
-                    'message' => 'Each batch item must be a JSON object.',
-                ];
-                continue;
-            }
+            $provider = null;
 
-            $invalidPrincipalFieldError = $this->validatePrincipalAllowedFields($item, false);
-            if ($invalidPrincipalFieldError !== null) {
-                $errors[] = [
-                    'index' => $index,
-                    'provider' => $item['provider'] ?? null,
-                    'message' => $invalidPrincipalFieldError,
-                ];
-                continue;
-            }
-
-            $item = $this->normalizePrincipalPayloadAliases($item);
-
-            $provider = trim((string) ($item['provider'] ?? ''));
-
-            if ($provider === '') {
-                $errors[] = $this->buildProviderError(
-                    $request,
-                    $index,
-                    null,
-                    'Provider is required.'
-                );
-                continue;
-            }
-
-            [$enrollment, $providerError] = $this->resolveEnrollmentByProvider($request, $provider);
-
-            if (!$enrollment) {
-                $errors[] = $this->buildProviderError($request, $index, $provider, $providerError);
-                continue;
-            }
-
-            $principalData = $this->validatePrincipalData($item, false);
-            $insuranceData = $this->validatePrincipalInsuranceData($item, false);
-
-            if ($this->requiresResignedPermission($principalData) && !$this->hasCredentialPermission($request, 'principal:resigned:update')) {
-                $errors[] = [
-                    'index' => $index,
-                    'provider' => $provider,
-                    'message' => 'Permission `principal:resigned:update` is required when employee_end_date is provided.',
-                ];
-                continue;
-            }
-
-            $employeeId = trim((string) ($principalData['employee_id'] ?? ''));
-
-            if ($employeeId !== '') {
-                $duplicateExists = Enrollee::query()
-                    ->where('enrollment_id', $enrollment->id)
-                    ->whereRaw('LOWER(employee_id) = ?', [mb_strtolower($employeeId)])
-                    ->exists();
-
-                if ($duplicateExists) {
+            try {
+                if (!is_array($item)) {
                     $errors[] = [
                         'index' => $index,
-                        'provider' => $provider,
-                        'message' => 'Duplicate employee_id. A principal with this employee_id already exists in the resolved enrollment.',
+                        'provider' => null,
+                        'message' => 'Each batch item must be a JSON object.',
                     ];
                     continue;
                 }
+
+                $invalidPrincipalFieldError = $this->validatePrincipalAllowedFields($item, false);
+                if ($invalidPrincipalFieldError !== null) {
+                    $errors[] = [
+                        'index' => $index,
+                        'provider' => $item['provider'] ?? null,
+                        'message' => $invalidPrincipalFieldError,
+                    ];
+                    continue;
+                }
+
+                $item = $this->normalizePrincipalPayloadAliases($item);
+
+                $provider = trim((string) ($item['provider'] ?? ''));
+
+                if ($provider === '') {
+                    $errors[] = $this->buildProviderError(
+                        $request,
+                        $index,
+                        null,
+                        'Provider is required.'
+                    );
+                    continue;
+                }
+
+                [$enrollment, $providerError] = $this->resolveEnrollmentByProvider($request, $provider);
+
+                if (!$enrollment) {
+                    $errors[] = $this->buildProviderError($request, $index, $provider, $providerError);
+                    continue;
+                }
+
+                $principalData = $this->validatePrincipalData($item, false);
+                $insuranceData = $this->validatePrincipalInsuranceData($item, false);
+
+                if ($this->requiresResignedPermission($principalData) && !$this->hasCredentialPermission($request, 'principal:resigned:update')) {
+                    $errors[] = [
+                        'index' => $index,
+                        'provider' => $provider,
+                        'message' => 'Permission `principal:resigned:update` is required when employee_end_date is provided.',
+                    ];
+                    continue;
+                }
+
+                $employeeId = trim((string) ($principalData['employee_id'] ?? ''));
+
+                if ($employeeId !== '') {
+                    $duplicateExists = Enrollee::query()
+                        ->where('enrollment_id', $enrollment->id)
+                        ->whereRaw('LOWER(employee_id) = ?', [mb_strtolower($employeeId)])
+                        ->exists();
+
+                    if ($duplicateExists) {
+                        $errors[] = [
+                            'index' => $index,
+                            'provider' => $provider,
+                            'message' => 'Duplicate employee_id. A principal with this employee_id already exists in the resolved enrollment.',
+                        ];
+                        continue;
+                    }
+                }
+
+                $this->applyPrincipalBusinessRules($principalData, $insuranceData);
+
+                $created[] = DB::transaction(function () use ($principalData, $insuranceData, $enrollment, $provider) {
+                    $principal = Enrollee::create(array_merge($this->uppercaseStrings($principalData), [
+                        'enrollment_id' => $enrollment->id,
+                        'company_id' => $enrollment->company_id,
+                    ]));
+
+                    $this->upsertPrincipalInsurance($principal, $insuranceData);
+
+                    return [
+                        'provider' => $provider,
+                        'enrollment' => [
+                            'title' => $enrollment->title,
+                        ],
+                        'data' => $this->transformPrincipalForResponse(
+                            $principal->fresh()->load(['enrollment:id,title', 'dependents.healthInsurance', 'healthInsurance']),
+                            false
+                        ),
+                    ];
+                });
+            } catch (ValidationException $e) {
+                $errors[] = [
+                    'index' => $index,
+                    'provider' => $provider,
+                    'message' => 'Principal create validation failed.',
+                    'fields' => $e->errors(),
+                ];
+            } catch (Throwable $e) {
+                Log::error('Third-party principal create item failed.', [
+                    'index' => $index,
+                    'provider' => $provider,
+                    'employee_id' => is_array($item) ? ($item['employee_id'] ?? null) : null,
+                    'exception' => $e,
+                ]);
+                $errors[] = [
+                    'index' => $index,
+                    'provider' => $provider,
+                    'message' => 'Principal create failed while processing this item.',
+                ];
             }
-
-            $this->applyPrincipalBusinessRules($principalData, $insuranceData);
-
-            $principal = Enrollee::create(array_merge($this->uppercaseStrings($principalData), [
-                'enrollment_id' => $enrollment->id,
-                'company_id' => $enrollment->company_id,
-            ]));
-
-            $this->upsertPrincipalInsurance($principal, $insuranceData);
-
-            $created[] = [
-                'provider' => $provider,
-                'enrollment' => [
-                    'title' => $enrollment->title,
-                ],
-                'data' => $this->transformPrincipalForResponse(
-                    $principal->fresh()->load(['enrollment:id,title', 'dependents.healthInsurance', 'healthInsurance']),
-                    false
-                ),
-            ];
         }
 
         return $this->buildWriteResponse(
@@ -461,122 +492,152 @@ class EnrollmentApiController extends Controller
         $errors = [];
 
         foreach ($items as $index => $item) {
-            if (!is_array($item)) {
-                $errors[] = [
-                    'index' => $index,
-                    'provider' => null,
-                    'message' => 'Each batch item must be a JSON object.',
-                ];
-                continue;
-            }
+            $provider = null;
 
-            $invalidPrincipalFieldError = $this->validatePrincipalAllowedFields($item, true);
-            if ($invalidPrincipalFieldError !== null) {
-                $errors[] = [
-                    'index' => $index,
-                    'provider' => $item['provider'] ?? null,
-                    'message' => $invalidPrincipalFieldError,
-                ];
-                continue;
-            }
-
-            $item = $this->normalizePrincipalPayloadAliases($item);
-
-            $provider = trim((string) ($item['provider'] ?? ''));
-
-            $resolvedPrincipalEmployeeId = trim((string) (
-                $item['principal_employee_id']
-                ?? $principalEmployeeId
-                ?? $item['employee_id']
-                ?? ''
-            ));
-
-            if ($resolvedPrincipalEmployeeId === '') {
-                $errors[] = [
-                    'index' => $index,
-                    'provider' => $provider,
-                    'message' => 'Principal employee_id is required.',
-                ];
-                continue;
-            }
-
-            $principalsToUpdate = collect();
-
-            if ($provider !== '') {
-                [$enrollment, $providerError] = $this->resolveEnrollmentByProvider($request, $provider);
-
-                if (!$enrollment) {
-                    $errors[] = $this->buildProviderError($request, $index, $provider, $providerError);
-                    continue;
-                }
-
-                $principal = Enrollee::query()
-                    ->where('enrollment_id', $enrollment->id)
-                    ->where('employee_id', $resolvedPrincipalEmployeeId)
-                    ->first();
-
-                if (!$principal) {
+            try {
+                if (!is_array($item)) {
                     $errors[] = [
                         'index' => $index,
-                        'provider' => $provider,
-                        'message' => 'Principal employee_id not found for the resolved provider enrollment.',
+                        'provider' => null,
+                        'message' => 'Each batch item must be a JSON object.',
                     ];
                     continue;
                 }
 
-                $principalsToUpdate = collect([$principal]);
-            } else {
+                $invalidPrincipalFieldError = $this->validatePrincipalAllowedFields($item, true);
+                if ($invalidPrincipalFieldError !== null) {
+                    $errors[] = [
+                        'index' => $index,
+                        'provider' => $item['provider'] ?? null,
+                        'message' => $invalidPrincipalFieldError,
+                    ];
+                    continue;
+                }
+
+                $item = $this->normalizePrincipalPayloadAliases($item);
+                $item = $this->withoutBlankPrincipalUpdateValues($item);
+
+                $provider = trim((string) ($item['provider'] ?? ''));
+
+                $resolvedPrincipalEmployeeId = trim((string) (
+                    $item['principal_employee_id']
+                    ?? $principalEmployeeId
+                    ?? $item['employee_id']
+                    ?? ''
+                ));
+
+                if ($resolvedPrincipalEmployeeId === '') {
+                    $errors[] = [
+                        'index' => $index,
+                        'provider' => $provider,
+                        'message' => 'Principal employee_id is required in the URL or payload.',
+                    ];
+                    continue;
+                }
+
+                $principalsToUpdate = collect();
+
+                if ($provider !== '') {
+                    $allowedProviders = array_map('mb_strtolower', $this->getAllowedProviderTitles($request));
+                    if (!in_array(mb_strtolower($provider), $allowedProviders, true)) {
+                        $errors[] = $this->buildProviderError(
+                            $request,
+                            $index,
+                            $provider,
+                            'Provider is not allowed for this API key.'
+                        );
+                        continue;
+                    }
+                }
+
                 $principalsToUpdate = $this->resolvePrincipalsByEmployeeId($request, $resolvedPrincipalEmployeeId);
 
                 if ($principalsToUpdate->isEmpty()) {
                     $errors[] = [
                         'index' => $index,
-                        'provider' => null,
+                        'provider' => $provider !== '' ? $provider : null,
                         'message' => 'Principal employee_id not found within API key accessible enrollments.',
                     ];
                     continue;
                 }
-            }
 
-            $principalData = $this->validatePrincipalData($item, true);
-            $insuranceData = $this->validatePrincipalInsuranceData($item, true);
+                $principalData = $this->validatePrincipalData($item, true);
+                $insuranceData = $this->validatePrincipalInsuranceData($item, true);
 
-            if ($this->requiresResignedPermission($principalData) && !$this->hasCredentialPermission($request, 'principal:resigned:update')) {
+                if ($this->requiresResignedPermission($principalData) && !$this->hasCredentialPermission($request, 'principal:resigned:update')) {
+                    $errors[] = [
+                        'index' => $index,
+                        'provider' => $provider,
+                        'message' => 'Permission `principal:resigned:update` is required when employee_end_date is provided.',
+                    ];
+                    continue;
+                }
+
+                foreach ($principalsToUpdate as $principal) {
+                    try {
+                        $updated[] = DB::transaction(function () use ($principal, $principalData, $insuranceData, $provider) {
+                            $currentPrincipalData = $principalData;
+                            $currentInsuranceData = $insuranceData;
+
+                            $this->applyPrincipalBusinessRules($currentPrincipalData, $currentInsuranceData);
+
+                            if (!empty($currentPrincipalData)) {
+                                $principal->update($this->uppercaseStrings($currentPrincipalData));
+                            }
+
+                            $this->upsertPrincipalInsurance($principal, $currentInsuranceData);
+
+                            $principal->load(['enrollment:id,title,insurance_provider_id', 'enrollment.insuranceProvider:id,title']);
+
+                            $resolvedProvider = $provider !== ''
+                                ? $provider
+                                : trim((string) ($principal->enrollment?->insuranceProvider?->title ?? ''));
+
+                            return [
+                                'provider' => $resolvedProvider !== '' ? $resolvedProvider : null,
+                                'enrollment' => [
+                                    'title' => $principal->enrollment?->title,
+                                ],
+                                'data' => $this->transformPrincipalForResponse(
+                                    $principal->fresh()->load(['enrollment:id,title', 'dependents.healthInsurance', 'healthInsurance']),
+                                    false
+                                ),
+                            ];
+                        });
+                    } catch (Throwable $e) {
+                        Log::error('Third-party principal update target failed.', [
+                            'index' => $index,
+                            'provider' => $provider,
+                            'employee_id' => $principal->employee_id,
+                            'enrollment_id' => $principal->enrollment_id,
+                            'exception' => $e,
+                        ]);
+                        $errors[] = [
+                            'index' => $index,
+                            'provider' => $provider !== '' ? $provider : null,
+                            'employee_id' => $principal->employee_id,
+                            'message' => 'Principal update failed while processing this enrollment.',
+                        ];
+                    }
+                }
+            } catch (ValidationException $e) {
                 $errors[] = [
                     'index' => $index,
                     'provider' => $provider,
-                    'message' => 'Permission `principal:resigned:update` is required when employee_end_date is provided.',
+                    'message' => 'Principal update validation failed.',
+                    'fields' => $e->errors(),
                 ];
-                continue;
-            }
-
-            foreach ($principalsToUpdate as $principal) {
-                $currentPrincipalData = $principalData;
-                $currentInsuranceData = $insuranceData;
-
-                $this->applyPrincipalBusinessRules($currentPrincipalData, $currentInsuranceData);
-
-                if (!empty($currentPrincipalData)) {
-                    $principal->update($this->uppercaseStrings($currentPrincipalData));
-                }
-
-                $this->upsertPrincipalInsurance($principal, $currentInsuranceData);
-
-                $principal->load(['enrollment:id,title,insurance_provider_id', 'enrollment.insuranceProvider:id,title']);
-
-                $resolvedProvider = $provider !== ''
-                    ? $provider
-                    : trim((string) ($principal->enrollment?->insuranceProvider?->title ?? ''));
-
-                $updated[] = [
-                    'provider' => $resolvedProvider !== '' ? $resolvedProvider : null,
-                    'enrollment' => [
-                        'title' => $principal->enrollment?->title,
-                    ],
-                    'data' => $this->transformPrincipalForResponse(
-                        $principal->fresh()->load(['enrollment:id,title', 'dependents.healthInsurance', 'healthInsurance']),
-                        false
-                    ),
+            } catch (Throwable $e) {
+                Log::error('Third-party principal update item failed.', [
+                    'index' => $index,
+                    'provider' => $provider,
+                    'employee_id' => is_array($item) ? ($item['employee_id'] ?? null) : null,
+                    'exception' => $e,
+                ]);
+                $errors[] = [
+                    'index' => $index,
+                    'provider' => $provider,
+                    'message' => 'Principal update failed while processing this item.',
                 ];
             }
         }
@@ -955,6 +1016,17 @@ class EnrollmentApiController extends Controller
         ]);
     }
 
+    private function withoutBlankPrincipalUpdateValues(array $payload): array
+    {
+        return array_filter($payload, static function ($value): bool {
+            if ($value === null) {
+                return false;
+            }
+
+            return !is_string($value) || trim($value) !== '';
+        });
+    }
+
     private function validatePrincipalData(array $payload, bool $isUpdate): array
     {
         $prefix = $isUpdate ? 'sometimes|' : '';
@@ -1320,7 +1392,27 @@ class EnrollmentApiController extends Controller
 
     private function extractDataItems(Request $request): array
     {
+        $content = trim($request->getContent());
+
+        if ($content !== '' && $request->isJson()) {
+            try {
+                json_decode($content, true, 512, JSON_THROW_ON_ERROR);
+            } catch (JsonException $e) {
+                throw new HttpResponseException(response()->json([
+                    'success' => false,
+                    'message' => 'Invalid JSON request body.',
+                ], 400));
+            }
+        }
+
         $payload = $request->all();
+
+        if ($content !== '' && !$request->isJson() && $payload === []) {
+            throw new HttpResponseException(response()->json([
+                'success' => false,
+                'message' => 'Request body could not be parsed. Send raw JSON with Content-Type: application/json.',
+            ], 415));
+        }
 
         if (isset($payload['data'])) {
             $rawData = $payload['data'];
@@ -1363,6 +1455,11 @@ class EnrollmentApiController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'The data array must contain at least one item.',
+                'summary' => [
+                    'total' => 0,
+                    'succeeded' => 0,
+                    'failed' => 0,
+                ],
                 'errors' => [
                     [
                         'message' => 'The data array must contain at least one item.',
@@ -1372,10 +1469,42 @@ class EnrollmentApiController extends Controller
         }
 
         if (!$isBatch) {
+            $failed = count($errors);
+            $succeeded = count($successes);
+
+            if ($total > 1) {
+                $status = $failed > 0
+                    ? ($succeeded > 0 ? 207 : 422)
+                    : $successStatusCode;
+
+                return response()->json([
+                    'success' => $failed === 0,
+                    'message' => sprintf(
+                        '%s %s complete. %d succeeded, %d failed.',
+                        $resourceType,
+                        $action,
+                        $succeeded,
+                        $failed
+                    ),
+                    'summary' => [
+                        'total' => $total,
+                        'succeeded' => $succeeded,
+                        'failed' => $failed,
+                    ],
+                    'data' => $successes,
+                    'errors' => $errors,
+                ], $status);
+            }
+
             if (!empty($errors)) {
                 return response()->json([
                     'success' => false,
                     'message' => $errors[0]['message'] ?? sprintf('%s %s failed.', $resourceType, $action),
+                    'summary' => [
+                        'total' => $total,
+                        'succeeded' => 0,
+                        'failed' => $failed,
+                    ],
                     'errors' => $errors,
                 ], 422);
             }
@@ -1388,6 +1517,11 @@ class EnrollmentApiController extends Controller
                 'provider' => $entry['provider'] ?? null,
                 'enrollment' => $entry['enrollment'] ?? null,
                 'principal' => $entry['principal'] ?? null,
+                'summary' => [
+                    'total' => 1,
+                    'succeeded' => 1,
+                    'failed' => 0,
+                ],
                 'data' => $entry['data'] ?? null,
             ], $successStatusCode);
         }
