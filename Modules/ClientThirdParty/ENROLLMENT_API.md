@@ -443,13 +443,21 @@ PUT /api/v1/third-party/principals/{principalEmployeeId}
 PUT /api/v1/third-party/principals
 ```
 
-Updates a principal using `provider` in body and `principalEmployeeId` in path (or `principal_employee_id` per item for batch/no-path usage).
+Updates principals using `principalEmployeeId` in the path, or `employee_id` / `principal_employee_id` in each payload item when no path ID is supplied. The ID is required in only one location; do not duplicate it in the body when it is already in the URL. `provider` is optional.
+
+For raw JSON requests, set `Content-Type: application/json`. Unparseable non-JSON bodies return HTTP 415 with a Content-Type hint; malformed JSON returns HTTP 400.
 
 Supports single payload or batch payload via `data: []`.
 
 Required permission: `principal:update`
 
 If payload includes `employee_end_date`, `principal:resigned:update` is also required.
+
+Updates match `employee_id` across all enrollments allowed by the API key's `enrollment_titles`. A supplied `provider` must be allowed, but does not limit the update to a single enrollment. Blank, whitespace-only, and `null` field values are ignored; only nonblank fields in the payload are updated.
+
+All requests to API-key-protected endpoints, including denied attempts, are saved in the credential usage logs. Valid requests are logged before processing and then updated with the outcome; create/update logs include item success/failure counts. Batch items are processed independently, so a failed item does not stop later items.
+
+In the portal's API Credentials page, **All API Logs** displays saved requests across all credentials, including missing/invalid-key attempts. Use **View full log** to inspect every saved field and metadata, **Previous/Next** to browse pages, and **Refresh** to reload. Credential-specific Usage Logs remain available. The admin listing endpoint is `GET /api/v1/third-party/credentials/usage-logs?page=1&per_page=20`, protected by Sanctum and `third_party_api:view`.
 
 #### Single Payload Example
 

@@ -623,7 +623,7 @@ PUT /api/v1/third-party/principals/{principalEmployeeId}
 PUT /api/v1/third-party/principals
 ```
 
-For batch/no-path usage, pass `principal_employee_id` per item.
+For batch/no-path usage, pass `employee_id` or `principal_employee_id` per item. When the employee ID is in the URL, it is not required again in the body. Raw JSON requests must set `Content-Type: application/json`.
 
 Required permission: `principal:update`
 
@@ -635,7 +635,7 @@ Working single update with path ID:
 
 `PUT /api/v1/third-party/principals/EMP-1001`
 
-If using `PUT /api/v1/third-party/principals` (without path ID), include `principal_employee_id` in payload.
+If using `PUT /api/v1/third-party/principals` (without path ID), include `employee_id` or `principal_employee_id` in the payload.
 
 ### 8. Create Dependent
 

@@ -7,6 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
 use Modules\ClientThirdParty\App\Models\ApiCredential;
+use Modules\ClientThirdParty\App\Models\ApiUsageLog;
 
 class ApiCredentialController extends Controller
 {
@@ -185,20 +186,27 @@ class ApiCredentialController extends Controller
     }
 
     // -----------------------------------------------------------------------
-    // Usage logs for a specific credential
+    // Usage logs for all credentials or a specific credential
     // -----------------------------------------------------------------------
-    public function usageLogs(Request $request, int $id): JsonResponse
+    public function usageLogs(Request $request, ?int $id = null): JsonResponse
     {
-        $credential = ApiCredential::findOrFail($id);
+        if ($id !== null) {
+            ApiCredential::findOrFail($id);
+        }
 
         $validated = $request->validate([
             'status' => 'nullable|in:success,failed',
             'per_page' => 'nullable|integer|min:1|max:100',
+            'page' => 'nullable|integer|min:1',
         ]);
 
         $perPage = (int) ($validated['per_page'] ?? 20);
 
-        $logsQuery = $credential->usageLogs()->orderByDesc('created_at');
+        $logsQuery = ApiUsageLog::query()
+            ->with(['credential' => fn ($query) => $query->withTrashed()->select('id', 'name', 'client_name')])
+            ->when($id !== null, fn ($query) => $query->where('api_credential_id', $id))
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
 
         if (!empty($validated['status'])) {
             $logsQuery->where('status', $validated['status']);

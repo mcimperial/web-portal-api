@@ -3,10 +3,13 @@
 namespace Modules\ClientThirdParty\App\Http\Middleware;
 
 use Closure;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Modules\ClientThirdParty\App\Models\ApiCredential;
 use Modules\ClientThirdParty\App\Models\ApiUsageLog;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
@@ -70,21 +73,42 @@ class ValidateApiKey
             ], 403);
         }
 
-        // Record usage (non-blocking)
-        $credential->recordUsage();
-
-        // Attach the credential to the request so downstream controllers can use it
-        $request->attributes->set('api_credential', $credential);
-
-        $response = $next($request);
-
-        $this->logUsageAttempt(
+        $usageLog = $this->logUsageAttempt(
             $request,
             $credential,
             $apiKey,
+            null,
+            'failed',
+            'request_in_progress'
+        );
+
+        try {
+            $credential->recordUsage();
+            $request->attributes->set('api_credential', $credential);
+
+            $response = $next($request);
+        } catch (HttpResponseException $e) {
+            $response = $e->getResponse();
+        } catch (Throwable $e) {
+            $this->finalizeUsageLog(
+                $usageLog,
+                500,
+                'failed',
+                'unhandled_exception',
+                ['exception' => $e::class]
+            );
+
+            throw $e;
+        }
+
+        $responseLog = $this->responseLogDetails($response);
+
+        $this->finalizeUsageLog(
+            $usageLog,
             $response->getStatusCode(),
-            $response->getStatusCode() < 400 ? 'success' : 'failed',
-            $response->getStatusCode() < 400 ? null : 'downstream_error'
+            $responseLog['status'],
+            $responseLog['failure_reason'],
+            ['response' => $responseLog['metadata']]
         );
 
         return $response;
@@ -94,16 +118,17 @@ class ValidateApiKey
         Request $request,
         ?ApiCredential $credential,
         ?string $apiKey,
-        int $responseStatus,
+        ?int $responseStatus,
         string $status,
-        ?string $failureReason
-    ): void {
+        ?string $failureReason,
+        array $additionalMetadata = []
+    ): ApiUsageLog {
         try {
             $route = $request->route();
             $routeName = $route?->getName();
             $process = $routeName ?: $request->path();
 
-            ApiUsageLog::create([
+            return ApiUsageLog::create([
                 'api_credential_id' => $credential?->id,
                 'api_key_last4' => $this->maskApiKey($apiKey),
                 'process' => $process,
@@ -120,10 +145,89 @@ class ValidateApiKey
                     'query_string' => (string) $request->server('QUERY_STRING', ''),
                     'query' => $request->query(),
                     'request_body' => $this->extractRequestBodyForLog($request),
-                ],
+                ] + $additionalMetadata,
             ]);
         } catch (Throwable $e) {
+            Log::error('Failed to create third-party API usage log.', [
+                'api_credential_id' => $credential?->id,
+                'endpoint' => '/' . ltrim($request->path(), '/'),
+                'method' => strtoupper($request->method()),
+                'exception' => $e,
+            ]);
+
+            throw $e;
         }
+    }
+
+    private function finalizeUsageLog(
+        ApiUsageLog $usageLog,
+        int $responseStatus,
+        string $status,
+        ?string $failureReason,
+        array $additionalMetadata = []
+    ): void {
+        try {
+            $updated = $usageLog->update([
+                'response_status' => $responseStatus,
+                'status' => $status,
+                'failure_reason' => $failureReason,
+                'metadata' => array_merge($usageLog->metadata ?? [], $additionalMetadata),
+            ]);
+
+            if (!$updated) {
+                Log::error('Third-party API usage log update returned false.', [
+                    'api_usage_log_id' => $usageLog->id,
+                    'response_status' => $responseStatus,
+                ]);
+            }
+        } catch (Throwable $e) {
+            Log::error('Failed to update third-party API usage log.', [
+                'api_usage_log_id' => $usageLog->id,
+                'response_status' => $responseStatus,
+                'exception' => $e,
+            ]);
+        }
+    }
+
+    private function extractResponseMetadata(Response $response): array
+    {
+        if (!$response instanceof JsonResponse) {
+            return [];
+        }
+
+        $body = $response->getData(true);
+        if (!is_array($body)) {
+            return [];
+        }
+
+        $metadata = [];
+        if (array_key_exists('success', $body)) {
+            $metadata['success'] = $body['success'];
+        }
+        if (isset($body['summary']) && is_array($body['summary'])) {
+            $metadata['summary'] = $body['summary'];
+        }
+        if (isset($body['errors']) && is_array($body['errors'])) {
+            $metadata['error_count'] = count($body['errors']);
+        }
+
+        return $metadata;
+    }
+
+    private function responseLogDetails(Response $response): array
+    {
+        $statusCode = $response->getStatusCode();
+        $metadata = $this->extractResponseMetadata($response);
+        $hasItemFailures = (int) ($metadata['summary']['failed'] ?? 0) > 0;
+        $isPartialFailure = $statusCode === 207 || $hasItemFailures;
+
+        return [
+            'status' => $statusCode >= 400 || $isPartialFailure ? 'failed' : 'success',
+            'failure_reason' => $isPartialFailure
+                ? 'partial_item_failures'
+                : ($statusCode >= 400 ? 'downstream_error' : null),
+            'metadata' => $metadata,
+        ];
     }
 
     private function extractRequestBodyForLog(Request $request)
