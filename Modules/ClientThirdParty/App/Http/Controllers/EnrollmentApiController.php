@@ -143,6 +143,9 @@ class EnrollmentApiController extends Controller
         *
         * Principal responses include top-level `certificate_number` and `premium`.
         * Nested dependents include top-level `certificate_number` only.
+        * GET response statuses map PENDING and SUBMITTED-PERSONAL-INFORMATION to
+        * `Pending Employee`, SUBMITTED and FOR-APPROVAL to `Pending HMO`, and
+        * DECLINED to `Waived`. Filters continue to use stored status values.
      *
      * @authenticated
     *
@@ -235,7 +238,10 @@ class EnrollmentApiController extends Controller
                 return [
                     'enrollment_title' => $title,
                     'total' => $items->count(),
-                    'principals' => $items->map(fn (Enrollee $principal) => $this->transformPrincipalForResponse($principal))->values()->all(),
+                    'principals' => $items->map(fn (Enrollee $principal) => $this->transformPrincipalForResponse(
+                        $principal,
+                        mapEnrollmentStatus: true
+                    ))->values()->all(),
                 ];
             })
             ->values()
@@ -265,6 +271,7 @@ class EnrollmentApiController extends Controller
      * Returns one principal record by params, scoped to selected enrollments.
         * Principal includes top-level `certificate_number` and `premium`.
         * Nested dependents include top-level `certificate_number` only.
+        * Enrollment statuses use the same display labels as the principals list response.
      *
      * @authenticated
     *
@@ -315,7 +322,7 @@ class EnrollmentApiController extends Controller
             'enrollment' => [
                 'title' => $principal->enrollment?->title,
             ],
-            'data' => $this->transformPrincipalForResponse($principal),
+            'data' => $this->transformPrincipalForResponse($principal, mapEnrollmentStatus: true),
         ]);
     }
 
@@ -659,6 +666,7 @@ class EnrollmentApiController extends Controller
         * within the given enrollment.
         *
         * Each dependent in this GET response includes top-level `certificate_number`.
+        * Enrollment statuses use the same display labels as the principals list response.
      *
      * @authenticated
     *
@@ -714,7 +722,10 @@ class EnrollmentApiController extends Controller
             'enrollment' => [
                 'title' => $enrollment->title,
             ],
-            'data'    => $dependents->map(fn (Dependent $dependent) => $this->transformDependentForResponse($dependent))->values()->all(),
+            'data'    => $dependents->map(fn (Dependent $dependent) => $this->transformDependentForResponse(
+                $dependent,
+                mapEnrollmentStatus: true
+            ))->values()->all(),
             'total'   => $dependents->count(),
         ]);
     }
@@ -1310,11 +1321,18 @@ class EnrollmentApiController extends Controller
         return $this->normalizeInputTitles($credential->params['enrollment_titles'] ?? []);
     }
 
-    private function transformPrincipalForResponse(Enrollee $principal, bool $includePremium = true): array
+    private function transformPrincipalForResponse(
+        Enrollee $principal,
+        bool $includePremium = true,
+        bool $mapEnrollmentStatus = false
+    ): array
     {
         $principal->loadMissing(['healthInsurance', 'dependents.healthInsurance']);
 
         $data = $principal->toArray();
+        if ($mapEnrollmentStatus) {
+            $data['enrollment_status'] = $this->mapEnrollmentStatusForResponse($data['enrollment_status'] ?? null);
+        }
         $data['certificate_number'] = $principal->healthInsurance->certificate_number ?? null;
 
         if ($includePremium) {
@@ -1322,18 +1340,28 @@ class EnrollmentApiController extends Controller
         }
 
         $data['dependents'] = collect($principal->dependents)
-            ->map(fn (Dependent $dependent) => $this->transformDependentForResponse($dependent))
+            ->map(fn (Dependent $dependent) => $this->transformDependentForResponse(
+                $dependent,
+                mapEnrollmentStatus: $mapEnrollmentStatus
+            ))
             ->values()
             ->all();
 
         return $data;
     }
 
-    private function transformDependentForResponse(Dependent $dependent, bool $includePremium = false): array
+    private function transformDependentForResponse(
+        Dependent $dependent,
+        bool $includePremium = false,
+        bool $mapEnrollmentStatus = false
+    ): array
     {
         $dependent->loadMissing('healthInsurance');
 
         $data = $dependent->toArray();
+        if ($mapEnrollmentStatus) {
+            $data['enrollment_status'] = $this->mapEnrollmentStatusForResponse($data['enrollment_status'] ?? null);
+        }
         $data['certificate_number'] = $dependent->healthInsurance->certificate_number ?? null;
 
         if ($includePremium) {
@@ -1341,6 +1369,16 @@ class EnrollmentApiController extends Controller
         }
 
         return $data;
+    }
+
+    private function mapEnrollmentStatusForResponse(?string $status): ?string
+    {
+        return match ($status) {
+            'DECLINED' => 'Waived',
+            'PENDING', 'SUBMITTED-PERSONAL-INFORMATION' => 'Pending Employee',
+            'SUBMITTED', 'FOR-APPROVAL' => 'Pending HMO',
+            default => $status,
+        };
     }
 
     private function normalizeInputTitles(mixed $value): array
