@@ -35,6 +35,7 @@ class Enrollment extends Model
         'export_type',
         'with_optout',
         'with_lowercase_output',
+        'employee_id_case',
         'with_awaiting_deletion_approval',
         'status',
         'deleted_by',

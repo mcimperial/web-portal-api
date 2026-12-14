@@ -42,7 +42,11 @@ class DependentController extends Controller
         $this->processInsuranceLogic($insuranceData, $dependentData);
 
         // Create dependent
+        $employeeId = $dependentData['employee_id'] ?? null;
         $dependentData = $this->uppercaseStrings($dependentData);
+        if (array_key_exists('employee_id', $dependentData)) {
+            $dependentData['employee_id'] = $employeeId;
+        }
         $dependent = Dependent::create($dependentData);
 
         // Handle insurance
@@ -78,7 +82,11 @@ class DependentController extends Controller
         $this->processInsuranceLogic($insuranceData, $dependentData);
 
         // Update dependent only if there are changes
+        $employeeId = $dependentData['employee_id'] ?? null;
         $dependentData = $this->uppercaseStrings($dependentData);
+        if (array_key_exists('employee_id', $dependentData)) {
+            $dependentData['employee_id'] = $employeeId;
+        }
 
         // Check if there are actual changes to prevent unnecessary updated_at updates
         $hasChanges = false;

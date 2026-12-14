@@ -41,9 +41,13 @@ class EnrolleeController extends Controller
         $query = $this->buildSelectQuery($filters);
 
         $enrollees = $this->formatSelectEnrollees($query->get());
-
         if ($this->shouldLowercaseOutputForEnrollment($filters['enrollment_id'] ?? null)) {
+            $originalEnrollees = $enrollees;
             $enrollees = $this->lowercaseOutputValue($enrollees);
+            foreach ($enrollees as $index => &$enrollee) {
+                $enrollee['employee_id'] = $originalEnrollees[$index]['employee_id'];
+            }
+            unset($enrollee);
         }
 
         return response()->json($enrollees);
@@ -194,7 +198,9 @@ class EnrolleeController extends Controller
         $this->processEmploymentStatus($enrolleeData, $insuranceData);
 
         // Create enrollee
+        $employeeId = $enrolleeData['employee_id'];
         $enrolleeData = $this->uppercaseStrings($enrolleeData);
+        $enrolleeData['employee_id'] = $employeeId;
         $enrollee = Enrollee::create($enrolleeData);
 
         // Handle insurance
@@ -224,7 +230,9 @@ class EnrolleeController extends Controller
         $this->processEmploymentStatus($enrolleeData, $insuranceData);
 
         // Update enrollee only if there are changes
+        $employeeId = $enrolleeData['employee_id'];
         $enrolleeData = $this->uppercaseStrings($enrolleeData);
+        $enrolleeData['employee_id'] = $employeeId;
 
         // Check if there are actual changes to prevent unnecessary updated_at updates
         $hasChanges = false;

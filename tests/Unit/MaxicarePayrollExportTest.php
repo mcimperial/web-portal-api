@@ -29,12 +29,14 @@ class MaxicarePayrollExportTest extends TestCase
             $table->string('export_type')->nullable();
             $table->text('export_compare_configuration')->nullable();
             $table->boolean('with_lowercase_output')->default(false);
+            $table->string('employee_id_case')->default('ORIGINAL');
             $table->softDeletes();
         });
         Schema::create('cm_principal', function (Blueprint $table) {
             $table->increments('id');
             $table->unsignedInteger('enrollment_id');
             $table->string('first_name');
+            $table->string('employee_id')->nullable();
             $table->string('status');
             $table->string('enrollment_status');
             $table->softDeletes();
@@ -43,6 +45,7 @@ class MaxicarePayrollExportTest extends TestCase
             $table->increments('id');
             $table->unsignedInteger('principal_id');
             $table->string('first_name');
+            $table->string('employee_id')->nullable();
             $table->string('status');
             $table->string('enrollment_status');
             $table->softDeletes();
@@ -157,6 +160,19 @@ class MaxicarePayrollExportTest extends TestCase
         $response = (new ExportEnrolleesController())->exportEnrollees($request);
         $header = explode("\r\n", preg_replace('/^\xEF\xBB\xBF/', '', $response->getContent()))[0];
         $this->assertSame(['First Name', 'Effective Date', 'Enrollment Status', 'Relation'], str_getcsv($header));
+    }
+
+    public function test_payroll_export_uses_employee_id_case_independently_of_lowercase_text(): void
+    {
+        $this->addPerson(1, ['employee_id' => 'AbC123', 'first_name' => 'Jane']);
+        DB::table('cm_enrollment')->where('id', 1)->update(['with_lowercase_output' => true]);
+        foreach (['ORIGINAL' => 'AbC123', 'UPPERCASE' => 'ABC123', 'LOWERCASE' => 'abc123'] as $case => $expected) {
+            DB::table('cm_enrollment')->where('id', 1)->update(['employee_id_case' => $case]);
+            $this->assertSame(
+                [['Employee ID', 'First Name'], [$expected, 'jane']],
+                $this->csv(['columns' => ['employee_id', 'first_name'], 'with_dependents' => '0'])
+            );
+        }
     }
 
     public function test_invalid_month_or_columns_are_rejected(): void

@@ -2430,6 +2430,7 @@ class ImportEnrolleeController extends Controller
         unset($enrolleeData['unmapped_columns']);
 
         $enrolleeData = $this->uppercaseStrings($enrolleeData);
+        $enrolleeData['employee_id'] = $employeeId;
 
         if ($unmappedColumnsOriginal !== null) {
             $enrolleeData['unmapped_columns'] = $unmappedColumnsOriginal;
@@ -2495,7 +2496,7 @@ class ImportEnrolleeController extends Controller
                 $normalizedCurrentValue = $this->normalizeValue($currentValue);
                 $normalizedNewValue = $this->normalizeValue($value);
 
-                if ($normalizedCurrentValue !== $normalizedNewValue) {
+                if ($key === 'employee_id' ? $currentValue !== $value : $normalizedCurrentValue !== $normalizedNewValue) {
                     $hasChanges = true;
                     $changes[$key] = [
                         'old' => $currentValue,
@@ -2592,7 +2593,11 @@ class ImportEnrolleeController extends Controller
                     $filtered['birth_date'] = $this->sanitizeDateWithFormat($filtered['birth_date'], $dateFormat);
                 }
 
+                $employeeId = $filtered['employee_id'] ?? null;
                 $filtered = $this->uppercaseStrings($filtered);
+                if (array_key_exists('employee_id', $filtered)) {
+                    $filtered['employee_id'] = $employeeId;
+                }
                 $filtered['principal_id'] = $enrolleeId;
 
                 $existingDependent = $this->resolveExistingDependentForImport((int) $enrolleeId, $filtered);
@@ -2614,7 +2619,7 @@ class ImportEnrolleeController extends Controller
                         $normalizedCurrentValue = $this->normalizeValue($currentValue);
                         $normalizedNewValue = $this->normalizeValue($value);
 
-                        if ($normalizedCurrentValue !== $normalizedNewValue) {
+                        if ($key === 'employee_id' ? $currentValue !== $value : $normalizedCurrentValue !== $normalizedNewValue) {
                             $dependentHasChanges = true;
                             break;
                         }

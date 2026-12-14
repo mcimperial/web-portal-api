@@ -19,6 +19,7 @@ class BillingRecord extends Model
         'sheet_name',
         'source_row_number',
         'column_names',
+        'employee_id_column_key',
         'row_data',
         'imported_by_user_id',
     ];

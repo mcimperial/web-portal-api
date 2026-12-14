@@ -10,6 +10,7 @@ use Modules\ClientMasterlist\App\Models\Enrollee;
 use Modules\ClientMasterlist\App\Models\Enrollment;
 use Modules\ClientMasterlist\App\Services\Enrollments\EnrollmentAccessService;
 use Modules\ClientMasterlist\App\Support\Exports\EnrolleeExportDefinition;
+use Modules\ClientMasterlist\App\Support\EmployeeIdCase;
 use App\Http\Traits\UppercaseInput;
 use App\Models\Company;
 
@@ -118,10 +119,9 @@ class ExportEnrolleesController extends Controller
 
         // Use DEFAULT column values when use_selected_columns is checked
         $useDefaultValues = $isPayroll || $this->requestBoolean($request, 'use_selected_columns');
-        $rows = $this->generateRows($enrollees, $columns, $withDependents, $exportType, $useDefaultValues, $isRenewal, $compareRules, $billingContext);
-        if ($withLowercaseOutput) {
-            $rows = $this->applyLowercaseToRows($rows);
-        }
+        $billingEmployeeIdColumns = [];
+        $rows = $this->generateRows($enrollees, $columns, $withDependents, $exportType, $useDefaultValues, $isRenewal, $compareRules, $billingContext, $billingEmployeeIdColumns);
+        $rows = $this->formatRowsForOutput($rows, $columns, $exportContext['employee_id_case'], $withLowercaseOutput, $billingEmployeeIdColumns);
         $csv = $this->generateCsv($headers, $rows);
 
         // Only mark rows as FOR-APPROVAL when the export actually generated data rows.
@@ -210,6 +210,7 @@ class ExportEnrolleesController extends Controller
                 'export_type' => 'DEFAULT',
                 'compare_rules' => [],
                 'with_lowercase_output' => false,
+                'employee_id_case' => 'ORIGINAL',
             ];
         }
 
@@ -219,12 +220,23 @@ class ExportEnrolleesController extends Controller
             'export_type' => $enrollment?->export_type ? strtoupper($enrollment->export_type) : 'DEFAULT',
             'compare_rules' => $this->parseCompareConfiguration($enrollment?->export_compare_configuration),
             'with_lowercase_output' => (bool) ($enrollment?->with_lowercase_output ?? false),
+            'employee_id_case' => $enrollment?->employee_id_case ?? 'ORIGINAL',
         ];
     }
 
-    private function applyLowercaseToRows(array $rows): array
+    private function formatRowsForOutput(array $rows, array $columns, string $employeeIdCase, bool $lowercase, array $billingEmployeeIdColumns = []): array
     {
-        return array_map(fn($row) => $this->applyLowercaseToValue($row), $rows);
+        $output = $lowercase ? array_map(fn($row) => $this->applyLowercaseToValue($row), $rows) : $rows;
+        foreach ($columns as $index => $column) {
+            foreach ($output as $rowIndex => &$row) {
+                if (in_array($column, ['employee_id', 'maxicare_employee_id'], true)
+                    || $column === ($billingEmployeeIdColumns[$rowIndex] ?? null)) {
+                    $row[$index] = EmployeeIdCase::format($rows[$rowIndex][$index], $employeeIdCase);
+                }
+            }
+            unset($row);
+        }
+        return $output;
     }
 
     private function applyLowercaseToValue($value)
@@ -754,7 +766,7 @@ class ExportEnrolleesController extends Controller
         }, $columns);
     }
 
-    private function generateRows($enrollees, array $columns, bool $withDependents, string $exportType, bool $useDefaultValues = false, bool $isRenewal = false, array $compareRules = [], array $billingContext = []): array
+    private function generateRows($enrollees, array $columns, bool $withDependents, string $exportType, bool $useDefaultValues, bool $isRenewal, array $compareRules, array $billingContext, array &$billingEmployeeIdColumns): array
     {
         $rows = [];
         $colCount = count($columns);
@@ -767,6 +779,7 @@ class ExportEnrolleesController extends Controller
             $row = $this->applyCompareConfigurationToRow($columns, $row, $compareRules, true, $enrollee, null);
             $row = $this->applyBillingColumnsToRow($row, $columns, $billingContext, true, (int) $enrollee->id);
             $rows[] = $this->normalizeRowLength($row, $colCount);
+            $billingEmployeeIdColumns[] = $billingContext['principal_employee_id_columns'][(int) $enrollee->id] ?? null;
 
             // Add dependent rows if needed
             if ($withDependents) {
@@ -778,6 +791,7 @@ class ExportEnrolleesController extends Controller
                         $depRow = $this->applyCompareConfigurationToRow($columns, $depRow, $compareRules, false, $dependent, $enrollee);
                         $depRow = $this->applyBillingColumnsToRow($depRow, $columns, $billingContext, false, (int) $dependent->id);
                         $rows[] = $this->normalizeRowLength($depRow, $colCount);
+                        $billingEmployeeIdColumns[] = $billingContext['dependent_employee_id_columns'][(int) $dependent->id] ?? null;
                     }
                 }
 
@@ -793,6 +807,7 @@ class ExportEnrolleesController extends Controller
                         $depRow = $this->applyCompareConfigurationToRow($columns, $depRow, $compareRules, false, $dependent, $enrollee);
                         $depRow = $this->applyBillingColumnsToRow($depRow, $columns, $billingContext, false, (int) $dependent->id);
                         $rows[] = $this->normalizeRowLength($depRow, $colCount);
+                        $billingEmployeeIdColumns[] = $billingContext['dependent_employee_id_columns'][(int) $dependent->id] ?? null;
                     }
                 }
             }
@@ -1278,6 +1293,8 @@ class ExportEnrolleesController extends Controller
             'labels' => [],
             'principal_rows' => [],
             'dependent_rows' => [],
+            'principal_employee_id_columns' => [],
+            'dependent_employee_id_columns' => [],
         ];
     }
 
@@ -1349,8 +1366,14 @@ class ExportEnrolleesController extends Controller
 
             if (!empty($record->dependent_id) && !isset($context['dependent_rows'][(int) $record->dependent_id])) {
                 $context['dependent_rows'][(int) $record->dependent_id] = $rowValues;
+                if ($record->employee_id_column_key) {
+                    $context['dependent_employee_id_columns'][(int) $record->dependent_id] = 'billing__' . $this->normalizeBillingColumnKey($record->employee_id_column_key);
+                }
             } elseif (!empty($record->principal_id) && !isset($context['principal_rows'][(int) $record->principal_id])) {
                 $context['principal_rows'][(int) $record->principal_id] = $rowValues;
+                if ($record->employee_id_column_key) {
+                    $context['principal_employee_id_columns'][(int) $record->principal_id] = 'billing__' . $this->normalizeBillingColumnKey($record->employee_id_column_key);
+                }
             }
         }
 
