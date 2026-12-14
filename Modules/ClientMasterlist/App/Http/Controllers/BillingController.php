@@ -13,6 +13,7 @@ use Modules\ClientMasterlist\App\Models\BillingRecord;
 use Modules\ClientMasterlist\App\Models\Dependent;
 use Modules\ClientMasterlist\App\Models\Enrollee;
 use Modules\ClientMasterlist\App\Models\Enrollment;
+use Modules\ClientMasterlist\App\Support\EmployeeIdCase;
 
 class BillingController extends Controller
 {
@@ -36,7 +37,9 @@ class BillingController extends Controller
         $selectedEnrollmentId = isset($validated['enrollment_id'])
             ? (int) $validated['enrollment_id']
             : null;
-        $withLowercaseOutput = $this->shouldLowercaseOutputForEnrollment($selectedEnrollmentId);
+        $outputSettings = $this->outputSettingsForEnrollment($selectedEnrollmentId);
+        $withLowercaseOutput = $outputSettings['lowercase'];
+        $employeeIdCase = $outputSettings['employee_id_case'];
 
         $query = BillingRecord::query()->with(['enrollment', 'importedBy']);
 
@@ -82,16 +85,14 @@ class BillingController extends Controller
             return $record;
         });
 
-        if ($withLowercaseOutput) {
-            $records = $records->map(fn(BillingRecord $record) => $this->lowercaseBillingRecordOutput($record));
-        }
-
         $includeReports = (bool) ($validated['include_reports'] ?? false);
 
         $includeRecords = (bool) ($validated['include_records'] ?? true);
 
         if (!$includeReports) {
-            return response()->json($includeRecords ? $records : []);
+            return response()->json($includeRecords
+                ? $records->map(fn(BillingRecord $record) => $this->formatBillingRecordOutput($record, $employeeIdCase, $withLowercaseOutput))
+                : []);
         }
 
         $billingType = $validated['billing_type'] ?? null;
@@ -112,9 +113,8 @@ class BillingController extends Controller
             );
         }
 
-        if ($withLowercaseOutput) {
-            $reports = $this->lowercaseOutputValue($reports);
-        }
+        $employeeIdKeys = $records->pluck('employee_id_column_key')->filter()->unique()->values()->all();
+        $reports = $this->formatReportsOutput($reports, $employeeIdKeys, $employeeIdCase, $withLowercaseOutput);
 
         $latestRecord = $records->sortByDesc(static fn ($record) => $record->updated_at ?? $record->created_at)->first();
         $latestImport = null;
@@ -132,6 +132,8 @@ class BillingController extends Controller
                 'imported_by_email' => $latestRecord->importedBy?->email,
             ];
         }
+
+        $records = $records->map(fn(BillingRecord $record) => $this->formatBillingRecordOutput($record, $employeeIdCase, $withLowercaseOutput));
 
         return response()->json([
             'records' => $includeRecords ? $records : [],
@@ -169,7 +171,9 @@ class BillingController extends Controller
             'rows.*.row_data' => ['required', 'array'],
         ]);
 
-        $withLowercaseOutput = $this->shouldLowercaseOutputForEnrollment((int) $validated['enrollment_id']);
+        $outputSettings = $this->outputSettingsForEnrollment((int) $validated['enrollment_id']);
+        $withLowercaseOutput = $outputSettings['lowercase'];
+        $employeeIdCase = $outputSettings['employee_id_case'];
 
         $billingType = $validated['billing_type'] ?? 'credit_memo';
         $isPrincipalOnlyValidationBilling = in_array($billingType, ['looker_file_validation', 'active_list_validation'], true);
@@ -264,6 +268,7 @@ class BillingController extends Controller
                     'sheet_name' => $validated['sheet_name'] ?? null,
                     'source_row_number' => $row['source_row_number'],
                     'column_names' => $validated['columns'],
+                    'employee_id_column_key' => $validated['employee_id_column_key'] ?? ($billingType === 'credit_memo' ? 'employee_id' : null),
                     'row_data' => $rowData,
                     'imported_by_user_id' => $request->user()?->id,
                 ];
@@ -321,13 +326,16 @@ class BillingController extends Controller
             ],
         ];
 
-        if ($withLowercaseOutput) {
-            $responsePayload['records'] = array_map(
-                fn($record) => $this->lowercaseBillingRecordOutput($record),
-                $responsePayload['records']
-            );
-            $responsePayload['reports'] = $this->lowercaseOutputValue($responsePayload['reports']);
-        }
+        $responsePayload['records'] = array_map(
+            fn($record) => $this->formatBillingRecordOutput($record, $employeeIdCase, $withLowercaseOutput),
+            $responsePayload['records']
+        );
+        $responsePayload['reports'] = $this->formatReportsOutput(
+            $responsePayload['reports'],
+            array_filter([$validated['employee_id_column_key'] ?? null]),
+            $employeeIdCase,
+            $withLowercaseOutput
+        );
 
         return response()->json($responsePayload, 201);
     }
@@ -541,25 +549,47 @@ class BillingController extends Controller
         ]);
     }
 
-    private function shouldLowercaseOutputForEnrollment(?int $enrollmentId): bool
+    private function outputSettingsForEnrollment(?int $enrollmentId): array
     {
-        if (empty($enrollmentId)) {
-            return false;
-        }
-
-        $enrollment = Enrollment::query()
-            ->select(['id', 'with_lowercase_output'])
-            ->find($enrollmentId);
-
-        return (bool) ($enrollment?->with_lowercase_output ?? false);
+        $enrollment = $enrollmentId ? Enrollment::query()->find($enrollmentId) : null;
+        return [
+            'lowercase' => (bool) ($enrollment?->with_lowercase_output ?? false),
+            'employee_id_case' => $enrollment?->employee_id_case ?? 'ORIGINAL',
+        ];
     }
 
-    private function lowercaseBillingRecordOutput(BillingRecord $record): BillingRecord
+    private function formatBillingRecordOutput(BillingRecord $record, string $case, bool $lowercase): BillingRecord
     {
-        $record->row_data = $this->lowercaseOutputValue((array) ($record->row_data ?? []));
+        $record->row_data = $this->formatBillingRowOutput(
+            (array) ($record->row_data ?? []),
+            array_filter(['employee_id', $record->employee_id_column_key]),
+            $case,
+            $lowercase
+        );
         return $record;
     }
 
+    private function formatBillingRowOutput(array $row, array $employeeIdKeys, string $case, bool $lowercase): array
+    {
+        $output = $lowercase ? $this->lowercaseOutputValue($row) : $row;
+        foreach (array_unique($employeeIdKeys) as $key) {
+            if (isset($row[$key]) && is_string($row[$key])) {
+                $output[$key] = EmployeeIdCase::format($row[$key], $case);
+            }
+        }
+        return $output;
+    }
+
+    private function formatReportsOutput(array $reports, array $employeeIdKeys, string $case, bool $lowercase): array
+    {
+        $employeeIdKeys[] = 'employee_id';
+        foreach ($reports as $reportKey => &$rows) {
+            $keys = $reportKey === 'recon_report_2' ? ['employee_id'] : $employeeIdKeys;
+            $rows = array_map(fn(array $row) => $this->formatBillingRowOutput($row, $keys, $case, $lowercase), $rows);
+        }
+        unset($rows);
+        return $reports;
+    }
     private function lowercaseOutputValue($value)
     {
         if (is_string($value)) {
@@ -1174,7 +1204,7 @@ class BillingController extends Controller
             $reportRows[] = [
                 'principal_id' => !is_null($systemRow->principal_id) ? (int) $systemRow->principal_id : null,
                 'dependent_id' => !is_null($systemRow->dependent_id) ? (int) $systemRow->dependent_id : null,
-                'employee_id' => $employeeId,
+                'employee_id' => trim((string) ($isDependent ? $systemRow->dependent_employee_id : $systemRow->principal_employee_id)),
                 'full_name' => $fullName,
                 'relation' => $isDependent ? 'DEPENDENT' : 'PRINCIPAL',
                 'birth_date' => $birthDate,
@@ -1580,7 +1610,7 @@ class BillingController extends Controller
             $reportRows[] = [
                 'principal_id' => $principalId,
                 'dependent_id' => $dependentId,
-                'employee_id' => $employeeId !== '' ? $employeeId : null,
+                'employee_id' => $employeeId !== '' ? trim((string) ($isDependent ? $systemRow->dependent_employee_id : $systemRow->principal_employee_id)) : null,
                 'full_name' => $fullName,
                 'relation' => $isDependent ? 'DEPENDENT' : 'PRINCIPAL',
                 'birth_date' => $birthDate,
@@ -1764,7 +1794,7 @@ class BillingController extends Controller
             $reportRows[] = [
                 'principal_id' => !is_null($systemRow->principal_id) ? (int) $systemRow->principal_id : null,
                 'dependent_id' => null,
-                'employee_id' => $employeeId,
+                'employee_id' => trim((string) $systemRow->principal_employee_id),
                 'full_name' => $fullName,
                 'relation' => 'PRINCIPAL',
                 'birth_date' => $this->normalizeDateValue($systemRow->principal_birth_date),
@@ -1837,7 +1867,7 @@ class BillingController extends Controller
             $reportRows[] = [
                 'principal_id' => $principalId,
                 'dependent_id' => null,
-                'employee_id' => $employeeId !== '' ? $employeeId : null,
+                'employee_id' => $employeeId !== '' ? trim((string) $systemRow->principal_employee_id) : null,
                 'full_name' => $fullName,
                 'relation' => 'PRINCIPAL',
                 'birth_date' => $this->normalizeDateValue($systemRow->principal_birth_date),

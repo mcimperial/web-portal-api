@@ -50,6 +50,7 @@ abstract class BaseEnrollmentRequest extends FormRequest
             'export_type' => 'nullable|string',
             'with_optout' => 'nullable|boolean',
             'with_lowercase_output' => 'nullable|boolean',
+            'employee_id_case' => 'sometimes|required|string|in:ORIGINAL,UPPERCASE,LOWERCASE',
             'with_awaiting_deletion_approval' => 'nullable|boolean',
             'plan_checkers' => 'sometimes|array',
             'plan_checkers.*' => 'required|string|max:255|distinct|not_in:NONE,BLANK,NULL',
