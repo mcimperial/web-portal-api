@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Request;
 use Modules\ClientMasterlist\App\Http\Controllers\BillingController;
 use Tests\TestCase;
 
@@ -14,6 +15,9 @@ class BillingControllerLookerValidationStatusTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
 
         Schema::dropIfExists('cm_health_insurance');
         Schema::dropIfExists('cm_dependent');
@@ -30,6 +34,8 @@ class BillingControllerLookerValidationStatusTest extends TestCase
             $table->string('last_name')->nullable();
             $table->string('suffix')->nullable();
             $table->string('enrollment_status')->nullable();
+            $table->date('employment_end_date')->nullable();
+            $table->date('temp_end_date')->nullable();
             $table->dateTime('submission_date')->nullable();
             $table->softDeletes();
             $table->timestamps();
@@ -306,6 +312,102 @@ class BillingControllerLookerValidationStatusTest extends TestCase
         $this->assertSame(311, $closedPrincipal['principal_id']);
         $this->assertSame('PENDING_HMO', $uncertificatedDependent['row_data']['SYSTEM_STATUS']);
         $this->assertSame(411, $uncertificatedDependent['dependent_id']);
+    }
+
+    public function test_billing_reports_exclude_existing_future_dates_for_new_and_stored_imports(): void
+    {
+        Carbon::setTestNow('2026-12-14');
+        try {
+            Schema::create('cm_enrollment', function (Blueprint $table): void {
+                $table->increments('id');
+                $table->boolean('with_lowercase_output')->default(false);
+                $table->string('employee_id_case')->default('ORIGINAL');
+                $table->softDeletes();
+            });
+            Schema::create('cm_billing_records', function (Blueprint $table): void {
+                $table->increments('id');
+                $table->unsignedInteger('enrollment_id');
+                $table->string('billing_type');
+                $table->integer('billing_month')->nullable();
+                $table->integer('billing_year')->nullable();
+                $table->unsignedInteger('principal_id')->nullable();
+                $table->unsignedInteger('dependent_id')->nullable();
+                $table->string('source_file_name')->nullable();
+                $table->string('sheet_name')->nullable();
+                $table->unsignedInteger('source_row_number');
+                $table->text('column_names');
+                $table->string('employee_id_column_key')->nullable();
+                $table->text('row_data');
+                $table->unsignedInteger('imported_by_user_id')->nullable();
+                $table->timestamps();
+            });
+            DB::table('cm_enrollment')->insert(['id' => 99]);
+            foreach ([
+                ['id' => 1, 'employee_id' => 'FUTURE', 'employment_end_date' => '2026-12-15'],
+                ['id' => 2, 'employee_id' => 'TODAY', 'employment_end_date' => '2026-12-14'],
+                ['id' => 3, 'employee_id' => 'FUTURE-TEMP', 'temp_end_date' => '2026-12-15'],
+                ['id' => 4, 'employee_id' => 'LATER-CHANGED'],
+                ['id' => 5, 'employee_id' => 'NOT-UPLOADED-FUTURE', 'temp_end_date' => '2026-12-15'],
+            ] as $principal) {
+                DB::table('cm_principal')->insert($principal + [
+                    'enrollment_id' => 99, 'enrollment_status' => 'APPROVED', 'birth_date' => '1990-01-01',
+                ]);
+                DB::table('cm_health_insurance')->insert([
+                    'principal_id' => $principal['id'], 'certificate_number' => 'CERT-' . $principal['id'],
+                ]);
+            }
+
+            $controller = new BillingController();
+            $response = $controller->store(new Request([
+                'enrollment_id' => 99,
+                'billing_type' => 'active_list_validation',
+                'employee_id_column_key' => 'EMPLOYEE_ID',
+                'columns' => ['EMPLOYEE_ID'],
+                'rows' => array_map(
+                    fn ($id, $index) => ['source_row_number' => $index, 'row_data' => ['EMPLOYEE_ID' => $id]],
+                    ['FUTURE', 'TODAY', 'FUTURE-TEMP', 'LATER-CHANGED'],
+                    [1, 2, 3, 4]
+                ),
+            ]));
+
+            $this->assertSame(201, $response->getStatusCode(), $response->getContent());
+            $data = $response->getData(true);
+            $this->assertSame(['TODAY', 'LATER-CHANGED'], array_column($data['reports']['recon_report_1'], 'EMPLOYEE_ID'));
+            $this->assertSame([], $data['reports']['recon_report_2']);
+            $this->assertSame(4, DB::table('cm_billing_records')->count());
+
+            DB::table('cm_principal')->where('id', 4)->update(['temp_end_date' => '2026-12-15']);
+            DB::table('cm_billing_records')->where('source_row_number', 1)->update([
+                'principal_id' => null,
+                'employee_id_column_key' => null,
+            ]);
+            $stored = $controller->index(Request::create('/billing', 'GET', [
+                'enrollment_id' => 99, 'billing_type' => 'active_list_validation',
+                'include_reports' => true,
+            ]))->getData(true);
+            $this->assertSame(['TODAY'], array_column($stored['reports']['recon_report_1'], 'EMPLOYEE_ID'));
+            $this->assertSame([], $stored['reports']['recon_report_2']);
+            $this->assertCount(4, $stored['records']);
+
+            DB::table('cm_dependent')->insert([
+                'id' => 10, 'principal_id' => 1, 'employee_id' => 'FUTURE-DEPENDENT',
+                'enrollment_status' => 'APPROVED', 'birth_date' => '2000-01-01',
+            ]);
+            DB::table('cm_health_insurance')->insert([
+                'dependent_id' => 10, 'certificate_number' => 'CERT-DEPENDENT',
+            ]);
+            $method = new \ReflectionMethod($controller, 'buildModalSystemNotFoundReport');
+            $method->setAccessible(true);
+            $modalReport = $method->invoke($controller, 99, [], 'EMPLOYEE_ID', 'BIRTH_DATE');
+            $this->assertSame(['TODAY'], array_column($modalReport, 'employee_id'));
+
+            $method = new \ReflectionMethod($controller, 'buildModalSystemNotFoundReportFromStoredRecords');
+            $method->setAccessible(true);
+            $storedModalReport = $method->invoke($controller, 99, [], []);
+            $this->assertSame(['TODAY'], array_column($storedModalReport, 'employee_id'));
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     public function test_looker_validation_marks_approved_without_end_date_as_active_and_matched(): void

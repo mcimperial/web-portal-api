@@ -14,6 +14,7 @@ use Modules\ClientMasterlist\App\Models\Dependent;
 use Modules\ClientMasterlist\App\Models\Enrollee;
 use Modules\ClientMasterlist\App\Models\Enrollment;
 use Modules\ClientMasterlist\App\Support\EmployeeIdCase;
+use Modules\ClientMasterlist\App\Support\FutureEndDate;
 
 class BillingController extends Controller
 {
@@ -106,8 +107,16 @@ class BillingController extends Controller
             !is_null($billingType) &&
             in_array($billingType, ['modal_billing', 'adjustment_billing', 'looker_file_validation', 'active_list_validation'], true)
         ) {
+            $exclusions = $this->futureEndDateExclusions((int) ($validated['enrollment_id'] ?? 0));
             $reports = $this->buildReportsFromStoredRecords(
-                $records,
+                $records->reject(fn (BillingRecord $record) => $this->hasFutureEndDateForBillingRow(
+                    $exclusions,
+                    $record->principal_id,
+                    $record->dependent_id,
+                    (array) $record->row_data,
+                    $record->employee_id_column_key,
+                    $record->enrollment_id
+                )),
                 $billingType,
                 (int) ($validated['enrollment_id'] ?? 0)
             );
@@ -209,8 +218,11 @@ class BillingController extends Controller
         $modalReconReport1 = [];
         $modalReconReport2 = [];
         $modalReconReport3 = [];
+        $exclusions = $isStatusDrivenBilling
+            ? $this->futureEndDateExclusions((int) $validated['enrollment_id'])
+            : ['principals' => [], 'dependents' => [], 'employee_ids' => []];
 
-        DB::transaction(function () use (&$importedRows, &$modalReconReport1, &$modalReconReport2, &$modalReconReport3, $validated, $request, $billingType, $isStatusDrivenBilling, $isPrincipalOnlyValidationBilling, $resolvedBillingMonth, $resolvedBillingYear) {
+        DB::transaction(function () use (&$importedRows, &$modalReconReport1, &$modalReconReport2, &$modalReconReport3, $validated, $request, $billingType, $isStatusDrivenBilling, $isPrincipalOnlyValidationBilling, $resolvedBillingMonth, $resolvedBillingYear, $exclusions) {
             BillingRecord::query()
                 ->where('enrollment_id', $validated['enrollment_id'])
                 ->where('billing_type', $billingType)
@@ -248,11 +260,16 @@ class BillingController extends Controller
                     $reportRowData = $this->buildModalReconReportRowData($rowData);
                     $statusBucket = strtoupper(trim((string) ($reportRowData['SYSTEM_STATUS'] ?? '')));
 
-                    if (in_array($statusBucket, ['ACTIVE', 'INACTIVE', 'TERMINATED', 'INACTIVE - DID NOT TAKE ACTION', 'WAIVED', 'NOT_FOUND', 'PENDING_EMPLOYEE', 'PENDING_HMO'], true)) {
+                    $excludeFromReports = $this->hasFutureEndDateForBillingRow(
+                        $exclusions, $principalId, $dependentId, $rowData,
+                        $validated['employee_id_column_key'] ?? null, (int) $validated['enrollment_id']
+                    );
+
+                    if (!$excludeFromReports && in_array($statusBucket, ['ACTIVE', 'INACTIVE', 'TERMINATED', 'INACTIVE - DID NOT TAKE ACTION', 'WAIVED', 'NOT_FOUND', 'PENDING_EMPLOYEE', 'PENDING_HMO'], true)) {
                         $modalReconReport1[] = $reportRowData;
                     }
 
-                    if ($billingType === 'modal_billing' && in_array($statusBucket, ['PENDING_EMPLOYEE', 'PENDING_HMO'], true)) {
+                    if (!$excludeFromReports && $billingType === 'modal_billing' && in_array($statusBucket, ['PENDING_EMPLOYEE', 'PENDING_HMO'], true)) {
                         $modalReconReport3[] = $reportRowData;
                     }
                 }
@@ -344,11 +361,66 @@ class BillingController extends Controller
     {
         DB::disableQueryLog();
 
-        if (function_exists('set_time_limit')) {
-            @set_time_limit(300);
+        if (\function_exists('set_time_limit')) {
+            @\set_time_limit(300);
         }
 
         @ini_set('max_execution_time', '300');
+    }
+
+    private function futureEndDateExclusions(int $enrollmentId): array
+    {
+        $query = DB::table('cm_principal');
+        if ($enrollmentId > 0) {
+            $query->where('enrollment_id', $enrollmentId);
+        }
+        FutureEndDate::select($query);
+        $principals = $query->get(['id', 'enrollment_id', 'employee_id', 'member_id']);
+        $principalIds = $principals->pluck('id')->all();
+        $dependents = $principalIds === []
+            ? collect()
+            : DB::table('cm_dependent')->whereIn('principal_id', $principalIds)->get(['id', 'principal_id', 'employee_id']);
+
+        $employeeIds = [];
+        $enrollmentByPrincipal = $principals->pluck('enrollment_id', 'id')->all();
+        foreach ($principals as $principal) {
+            foreach ([$principal->employee_id, $principal->member_id] as $id) {
+                $normalized = $this->normalizeUploadedEmployeeId($id);
+                if ($normalized !== '') {
+                    $employeeIds[$principal->enrollment_id][$normalized] = true;
+                }
+            }
+        }
+        foreach ($dependents as $dependent) {
+            $normalized = $this->normalizeUploadedEmployeeId($dependent->employee_id);
+            if ($normalized !== '') {
+                $employeeIds[$enrollmentByPrincipal[$dependent->principal_id]][$normalized] = true;
+            }
+        }
+
+        return [
+            'principals' => array_fill_keys($principalIds, true),
+            'dependents' => array_fill_keys($dependents->pluck('id')->all(), true),
+            'employee_ids' => $employeeIds,
+        ];
+    }
+
+    private function hasFutureEndDateForBillingRow(array $exclusions, $principalId, $dependentId, array $rowData, ?string $employeeIdColumn, int $enrollmentId): bool
+    {
+        if (($principalId !== null && isset($exclusions['principals'][$principalId]))
+            || ($dependentId !== null && isset($exclusions['dependents'][$dependentId]))) {
+            return true;
+        }
+
+        if ($principalId !== null || $dependentId !== null) {
+            return false;
+        }
+
+        $rawEmployeeId = $employeeIdColumn !== null ? ($rowData[$employeeIdColumn] ?? null) : null;
+        $rawEmployeeId ??= $this->findRowValueByTokens($rowData, ['employeeid', 'employeeno', 'empid', 'empno', 'memberid']);
+        $employeeId = $this->normalizeUploadedEmployeeId($rawEmployeeId);
+
+        return $employeeId !== '' && isset($exclusions['employee_ids'][$enrollmentId][$employeeId]);
     }
 
     private function validateImportColumnMappings(array $validated, string $billingType): void
@@ -1117,6 +1189,10 @@ class BillingController extends Controller
             ->leftJoin('cm_principal as p', 'p.id', '=', 'hi.principal_id')
             ->leftJoin('cm_dependent as d', 'd.id', '=', 'hi.dependent_id')
             ->leftJoin('cm_principal as dp', 'dp.id', '=', 'd.principal_id')
+            ->where(function ($query) {
+                FutureEndDate::exclude($query, 'p');
+                FutureEndDate::exclude($query, 'dp');
+            })
             ->whereNull('hi.coverage_end_date')
             ->whereNotNull('hi.certificate_number')
             ->whereRaw("TRIM(hi.certificate_number) <> ''")
@@ -1517,6 +1593,10 @@ class BillingController extends Controller
             ->leftJoin('cm_principal as p', 'p.id', '=', 'hi.principal_id')
             ->leftJoin('cm_dependent as d', 'd.id', '=', 'hi.dependent_id')
             ->leftJoin('cm_principal as dp', 'dp.id', '=', 'd.principal_id')
+            ->where(function ($query) {
+                FutureEndDate::exclude($query, 'p');
+                FutureEndDate::exclude($query, 'dp');
+            })
             ->whereNull('hi.coverage_end_date')
             ->whereNotNull('hi.certificate_number')
             ->whereRaw("TRIM(hi.certificate_number) <> ''")
@@ -1745,6 +1825,7 @@ class BillingController extends Controller
             ->leftJoin('cm_health_insurance as hi', 'hi.principal_id', '=', 'p.id')
             ->where('p.enrollment_id', $enrollmentId)
             ->whereNull('p.deleted_at')
+            ->where(fn ($query) => FutureEndDate::exclude($query, 'p'))
             ->select([
                 'p.id as principal_id',
                 'p.employee_id as principal_employee_id',
@@ -1816,6 +1897,7 @@ class BillingController extends Controller
             ->leftJoin('cm_health_insurance as hi', 'hi.principal_id', '=', 'p.id')
             ->where('p.enrollment_id', $enrollmentId)
             ->whereNull('p.deleted_at')
+            ->where(fn ($query) => FutureEndDate::exclude($query, 'p'))
             ->select([
                 'p.id as principal_id',
                 'p.employee_id as principal_employee_id',

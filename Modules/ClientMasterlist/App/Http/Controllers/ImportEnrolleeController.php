@@ -16,6 +16,7 @@ use Modules\ClientMasterlist\App\Models\PrincipalUnmappedColumn;
 use Modules\ClientMasterlist\App\Models\ResignedImportAudit;
 use App\Models\Company;
 use Modules\ClientMasterlist\App\Models\ImportedEnrollmentFile;
+use Modules\ClientMasterlist\App\Support\FutureEndDate;
 
 use App\Http\Traits\DateSanitizer;
 use App\Http\Traits\UppercaseInput;
@@ -1217,6 +1218,25 @@ class ImportEnrolleeController extends Controller
         return null;
     }
 
+    private function ignoreFutureEmployeeEndDates(array &$enrolleeData, string $dateFormat): bool
+    {
+        $ignored = false;
+
+        foreach (['employee_end_date', 'employment_end_date'] as $field) {
+            if (!isset($enrolleeData[$field]) || trim((string) $enrolleeData[$field]) === '') {
+                continue;
+            }
+
+            $date = $this->sanitizeDateWithFormat(trim((string) $enrolleeData[$field]), $dateFormat);
+            if ($date !== null && $date > now()->toDateString()) {
+                unset($enrolleeData[$field]);
+                $ignored = true;
+            }
+        }
+
+        return $ignored;
+    }
+
     /**
      * Move mapped employment/coverage end date values into temp_end_date so
      * final resignation is deferred for explicit user confirmation.
@@ -1814,6 +1834,7 @@ class ImportEnrolleeController extends Controller
 
                 // Separate health insurance fields from enrollee data
                 $healthInsuranceData = [];
+                $mappedStatus = $enrolleeData['status'] ?? null;
 
                 foreach ($insuranceFields as $field) {
                     if (array_key_exists($field, $enrolleeData)) {
@@ -1827,8 +1848,14 @@ class ImportEnrolleeController extends Controller
 
                 $healthInsuranceData = $this->processHealthInsuranceData($healthInsuranceData, true);
                 $isRenewal = (bool) ($healthInsuranceData['is_renewal'] ?? false);
+                $futureEndDateIgnored = $isPrincipal
+                    && $this->ignoreFutureEmployeeEndDates($enrolleeData, $dateAnalysis['recommended_format']);
+                if ($futureEndDateIgnored && $mappedStatus !== null) {
+                    $enrolleeData['status'] = $mappedStatus;
+                }
+                $hasMappedEnrollmentStatus = isset($enrolleeData['enrollment_status']);
 
-                if (!isset($enrolleeData['enrollment_status'])) {
+                if (!$hasMappedEnrollmentStatus) {
                     // Set enrollment status based on health insurance data
                     if (!empty($healthInsuranceData['certificate_number']) && !$isRenewal) {
                         $enrolleeData['enrollment_status'] = 'APPROVED';
@@ -1871,7 +1898,11 @@ class ImportEnrolleeController extends Controller
                         continue;
                     }
 
-                    if ($applyAwaitingDeletionApproval) {
+                    if ($futureEndDateIgnored && $existingPrincipalForSkipCheck && !$hasMappedEnrollmentStatus) {
+                        unset($enrolleeData['enrollment_status']);
+                    }
+
+                    if ($applyAwaitingDeletionApproval && !$futureEndDateIgnored) {
                         $this->applyAwaitingDeletionApprovalState(
                             $enrolleeData,
                             $healthInsuranceData,
@@ -1879,7 +1910,7 @@ class ImportEnrolleeController extends Controller
                         );
                     }
 
-                    $principal = $this->createOrUpdatePrincipalWithSoftDelete($enrolleeData, $enrollmentId, $employeeId, $dateAnalysis['recommended_format']);
+                    $principal = $this->createOrUpdatePrincipalWithSoftDelete($enrolleeData, $enrollmentId, $employeeId, $dateAnalysis['recommended_format'], $futureEndDateIgnored);
 
                     // Verify principal was created/updated successfully
                     if (!$principal || !$principal->id) {
@@ -2261,6 +2292,7 @@ class ImportEnrolleeController extends Controller
 
                 // Separate health insurance fields from enrollee data
                 $healthInsuranceData = [];
+                $mappedStatus = $enrolleeData['status'] ?? null;
 
                 foreach ($insuranceFields as $field) {
                     if (array_key_exists($field, $enrolleeData)) {
@@ -2271,8 +2303,12 @@ class ImportEnrolleeController extends Controller
 
                 // Process health insurance data
                 $healthInsuranceData = $this->processHealthInsuranceData($healthInsuranceData, false);
+                $futureEndDateIgnored = $this->ignoreFutureEmployeeEndDates($enrolleeData, $dateAnalysis['recommended_format']);
+                if ($futureEndDateIgnored && $mappedStatus !== null) {
+                    $enrolleeData['status'] = $mappedStatus;
+                }
 
-                if (($awaitingDeletionApprovalByEnrollmentId[$currentEnrollmentId] ?? true) === true) {
+                if (($awaitingDeletionApprovalByEnrollmentId[$currentEnrollmentId] ?? true) === true && !$futureEndDateIgnored) {
                     $this->applyAwaitingDeletionApprovalState(
                         $enrolleeData,
                         $healthInsuranceData,
@@ -2287,7 +2323,7 @@ class ImportEnrolleeController extends Controller
                     ->exists();
 
                 // Create or update principal with soft delete handling
-                $principal = $this->createOrUpdatePrincipalWithSoftDelete($enrolleeData, $currentEnrollmentId, $employeeId, $dateAnalysis['recommended_format']);
+                $principal = $this->createOrUpdatePrincipalWithSoftDelete($enrolleeData, $currentEnrollmentId, $employeeId, $dateAnalysis['recommended_format'], $futureEndDateIgnored);
                 $principalMap[$employeeId] = $principal;
 
                 // Persist normalized unmapped column name/value pairs
@@ -2400,7 +2436,7 @@ class ImportEnrolleeController extends Controller
     /**
      * Create or update principal with soft delete handling.
      */
-    private function createOrUpdatePrincipalWithSoftDelete(array $enrolleeData, int $enrollmentId, string $employeeId, string $dateFormat = 'auto'): Enrollee
+    private function createOrUpdatePrincipalWithSoftDelete(array $enrolleeData, int $enrollmentId, string $employeeId, string $dateFormat = 'auto', bool $futureEndDateIgnored = false): Enrollee
     {
         $enrolleeData['enrollment_id'] = $enrollmentId;
         $originalEmploymentEndDate = $enrolleeData['employment_end_date'] ?? null;
@@ -2436,7 +2472,6 @@ class ImportEnrolleeController extends Controller
             $enrolleeData['unmapped_columns'] = $unmappedColumnsOriginal;
         }
 
-        $enrolleeData['status'] = 'ACTIVE';
         $shouldSoftDelete = false;
 
         $principalQuery = Enrollee::with(['healthInsurance'])
@@ -2445,6 +2480,10 @@ class ImportEnrolleeController extends Controller
             ->where('enrollment_id', $enrollmentId);
 
         $existingPrincipal = $principalQuery->first();
+
+        if (!$futureEndDateIgnored || (!$existingPrincipal && !isset($enrolleeData['status']))) {
+            $enrolleeData['status'] = 'ACTIVE';
+        }
 
         $existingHadEndDate = $existingPrincipal && !empty($existingPrincipal->employment_end_date);
         $existingHasBackDate = $existingPrincipal && !empty($existingPrincipal->back_date);
@@ -2466,14 +2505,14 @@ class ImportEnrolleeController extends Controller
         } elseif ($newEndDateProvided) {
             if (!empty($enrolleeData['employment_end_date'])) {
                 $endDateMonthYear = date('Y-m', strtotime($enrolleeData['employment_end_date']));
-                $currentMonthYear = date('Y-m');
+                $currentMonthYear = now()->format('Y-m');
 
                 if ($endDateMonthYear < $currentMonthYear && !$existingHasBackDate) {
                     $enrolleeData['back_date'] = now();
                 }
             }
 
-            if (($enrolleeData['employment_end_date'] ?? null) <= date('Y-m-d')) {
+            if (($enrolleeData['employment_end_date'] ?? null) <= now()->toDateString()) {
                 $enrolleeData['status'] = 'INACTIVE';
                 $enrolleeData['enrollment_status'] = 'RESIGNED';
             }
@@ -3024,6 +3063,15 @@ class ImportEnrolleeController extends Controller
                 ->with('healthInsurance')
                 ->where('enrollment_id', $enrollmentId)
                 ->whereNull('deleted_at');
+            FutureEndDate::exclude($existingRowsQuery);
+
+            $futureRowsQuery = Enrollee::query()
+                ->where('enrollment_id', $enrollmentId)
+                ->whereNull('deleted_at');
+            FutureEndDate::select($futureRowsQuery);
+            $futureEmployeeIds = $futureRowsQuery->pluck('employee_id')
+                ->mapWithKeys(fn ($id) => [strtolower(trim((string) $id)) => true])
+                ->all();
 
             if ($selectedEnrollmentStatus !== '') {
                 $existingRowsQuery->whereRaw('LOWER(TRIM(enrollment_status)) = ?', [strtolower($selectedEnrollmentStatus)]);
@@ -3031,11 +3079,13 @@ class ImportEnrolleeController extends Controller
 
             $existingRows = $existingRowsQuery->get();
 
-            $availableEnrollmentStatuses = Enrollee::query()
+            $statusesQuery = Enrollee::query()
                 ->where('enrollment_id', $enrollmentId)
                 ->whereNull('deleted_at')
                 ->whereNotNull('enrollment_status')
-                ->whereRaw("TRIM(enrollment_status) <> ''")
+                ->whereRaw("TRIM(enrollment_status) <> ''");
+            FutureEndDate::exclude($statusesQuery);
+            $availableEnrollmentStatuses = $statusesQuery
                 ->distinct()
                 ->orderBy('enrollment_status')
                 ->pluck('enrollment_status')
@@ -3106,6 +3156,9 @@ class ImportEnrolleeController extends Controller
                 $normalizedTempData = $this->normalizeTempDataKeys($rawTempData);
 
                 $employeeId = $this->firstNonEmptyString($normalizedTempData, ['employee_id', 'employee id', 'employeeid']);
+                if ($employeeId !== '' && isset($futureEmployeeIds[strtolower($employeeId)])) {
+                    continue;
+                }
                 $department = $this->firstNonEmptyString($normalizedTempData, ['department']);
                 $fullName = $this->firstNonEmptyString($normalizedTempData, ['full_name', 'name']);
                 $employmentStartDate = $this->firstNonEmptyString($normalizedTempData, ['employment_start_date', 'employee_start_date', 'employment start date', 'employee start date']);

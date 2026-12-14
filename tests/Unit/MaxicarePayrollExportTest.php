@@ -19,6 +19,9 @@ class MaxicarePayrollExportTest extends TestCase
     {
         parent::setUp();
 
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+
         Schema::create('cm_insurance_provider', function (Blueprint $table) {
             $table->increments('id');
             $table->string('title');
@@ -39,6 +42,8 @@ class MaxicarePayrollExportTest extends TestCase
             $table->string('employee_id')->nullable();
             $table->string('status');
             $table->string('enrollment_status');
+            $table->date('employment_end_date')->nullable();
+            $table->date('temp_end_date')->nullable();
             $table->softDeletes();
         });
         Schema::create('cm_dependent', function (Blueprint $table) {
@@ -149,6 +154,23 @@ class MaxicarePayrollExportTest extends TestCase
         ]);
         $this->assertSame([['First Name'], ['Principal1'], ['Dependent21'], ['Principal2']], $rows);
         $this->assertSame([['First Name'], ['Principal1'], ['Principal2']], $this->csv(['with_dependents' => '0']));
+    }
+
+    public function test_future_end_dates_exclude_principals_and_dependents_from_exports(): void
+    {
+        \Carbon\Carbon::setTestNow('2026-12-14');
+        try {
+            $this->addPerson(1, ['employment_end_date' => '2026-12-15']);
+            $this->addPerson(2, ['temp_end_date' => '2026-12-15']);
+            $this->addPerson(3, ['employment_end_date' => '2026-12-14']);
+            $this->addPerson(4, ['employment_end_date' => '2026-12-15', 'temp_end_date' => '2026-12-13']);
+            $this->addPerson(21, [], [], 1);
+            $this->addPerson(31, [], [], 3);
+
+            $this->assertSame([['First Name'], ['Principal3'], ['Dependent31']], $this->csv());
+        } finally {
+            \Carbon\Carbon::setTestNow();
+        }
     }
 
     public function test_normal_export_still_adds_required_columns(): void

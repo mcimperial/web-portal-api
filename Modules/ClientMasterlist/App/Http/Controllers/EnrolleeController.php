@@ -9,6 +9,7 @@ use Modules\ClientMasterlist\App\Models\Enrollee;
 use Modules\ClientMasterlist\App\Models\Dependent;
 use Modules\ClientMasterlist\App\Models\Enrollment;
 use Modules\ClientMasterlist\App\Models\HealthInsurance;
+use Modules\ClientMasterlist\App\Support\FutureEndDate;
 use Illuminate\Support\Facades\DB;
 use App\Http\Traits\UppercaseInput;
 use App\Http\Traits\PasswordDeleteValidation;
@@ -39,6 +40,9 @@ class EnrolleeController extends Controller
     {
         $filters = $this->extractSelectFilters($request);
         $query = $this->buildSelectQuery($filters);
+        if ($request->boolean('exclude_future_end_dates')) {
+            FutureEndDate::exclude($query);
+        }
 
         $enrollees = $this->formatSelectEnrollees($query->get());
         if ($this->shouldLowercaseOutputForEnrollment($filters['enrollment_id'] ?? null)) {
