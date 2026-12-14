@@ -12,6 +12,7 @@ use Modules\ClientMasterlist\App\Services\EmailSender;
 use Modules\ClientMasterlist\App\Models\Attachment;
 use Modules\ClientMasterlist\App\Http\Controllers\ExportEnrolleesController;
 use Modules\ClientMasterlist\App\Support\Exports\CsvAttachmentMerger;
+use Modules\ClientMasterlist\App\Support\FutureEndDate;
 use Modules\ClientMasterlist\App\Services\Enrollments\PlanCheckerMatcher;
 use Illuminate\Support\Facades\DB;
 
@@ -1758,6 +1759,7 @@ class SendNotificationController extends Controller
                 ->whereNotNull('back_date')
                 ->whereDate('employment_end_date', $targetDate)
                 ->whereNull('deleted_at');
+            FutureEndDate::exclude($query);
 
             if (!empty($statusResult['date_from'])) {
                 $query->where('updated_at', '>=', $statusResult['date_from']);
@@ -1835,6 +1837,7 @@ class SendNotificationController extends Controller
                     $subQuery->where('enrollment_status', 'AWAITING-DELETION-APPROVAL')
                         ->orWhereNotNull('temp_end_date');
                 });
+            FutureEndDate::exclude($query);
 
             $enrollees = $query->orderBy('employee_id')->get();
 
@@ -1911,6 +1914,7 @@ class SendNotificationController extends Controller
                 ->where('enrollment_status', $enrollmentStatus)
                 ->where('status', 'ACTIVE')
                 ->whereNull('deleted_at');
+            FutureEndDate::exclude($query);
             
             // Apply date filters based on certificate_date_issued from health insurance
             // Include employees from 1 day before the certificate_date_issued to the date range
@@ -2159,6 +2163,7 @@ class SendNotificationController extends Controller
                     ->where('enrollment_status', $enrollmentStatus)
                     ->where('status', 'ACTIVE')
                     ->whereNull('deleted_at');
+                FutureEndDate::exclude($query);
 
                 // FILTER 1: certificate_date_issued (DATE ONLY)
                 $dateFromDate = \Carbon\Carbon::parse($dateTo)->subDay()->format('Y-m-d');

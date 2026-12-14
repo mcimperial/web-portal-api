@@ -11,6 +11,7 @@ use Modules\ClientMasterlist\App\Models\Enrollment;
 use Modules\ClientMasterlist\App\Services\Enrollments\EnrollmentAccessService;
 use Modules\ClientMasterlist\App\Support\Exports\EnrolleeExportDefinition;
 use Modules\ClientMasterlist\App\Support\EmployeeIdCase;
+use Modules\ClientMasterlist\App\Support\FutureEndDate;
 use App\Http\Traits\UppercaseInput;
 use App\Models\Company;
 
@@ -267,6 +268,7 @@ class ExportEnrolleesController extends Controller
         $relationships = $this->buildRelationships($filters);
         $query = Enrollee::with($relationships);
 
+        FutureEndDate::exclude($query);
         $this->applyFilters($query, $filters);
 
         return $query;
